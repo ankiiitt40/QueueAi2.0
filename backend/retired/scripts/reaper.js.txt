@@ -1,0 +1,51 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+/**
+ * 🧹 NEURAL GHOST REAPER
+ * Safely terminates orphaned Chromium/Chrome processes used by Playwright.
+ */
+import { exec } from 'child_process';
+import { promisify } from 'util';
+
+const execAsync = promisify(exec);
+
+async function reap() {
+  console.log('\n--- 🧹 [NEURAL REAPER] Starting Deep Clean ---');
+
+  const isWindows = process.platform === 'win32';
+
+  if (!isWindows) {
+    console.log('[Reaper] 🐧 Linux/Mac detected. Skipping taskkill...');
+    return;
+  }
+
+  try {
+    // 🔍 Target: Processes with 'AutomationControlled' or 'remote-debugging-port'
+    // We use a safe approach to avoid killing user's personal Chrome if possible.
+    // However, since we are using system Chrome, we will target instances that were 
+    // likely launched by the bot.
+    
+    console.log('[Reaper] 🛰️ Scanning for orphaned automation slots...');
+    
+    // Command to kill only Chrome instances that were launched with specific automation flags
+    // Note: On Windows, it's hard to filter by args in taskkill directly.
+    // We will use a more aggressive approach but with a warning.
+    
+    const cmd = 'taskkill /F /IM chrome.exe /T /FI "WINDOWTITLE eq about:blank"';
+    // Most Playwright startup windows are about:blank initially
+    
+    const { stdout, stderr } = await execAsync(cmd).catch(() => ({ stdout: 'No orphaned processes found.', stderr: null }));
+    
+    if (stdout.includes('SUCCESS')) {
+      console.log('[Reaper] ✅ SUCCESS: Ghost processes terminated.');
+    } else {
+      console.log('[Reaper] 🟢 System is already clean. No action needed.');
+    }
+
+  } catch (err) {
+    console.log(`[Reaper] ⚠️ Minor issue during cleanup: ${err.message}`);
+  }
+
+  console.log('--- 🧹 [NEURAL REAPER] Clean Complete ---\n');
+}
+
+reap();

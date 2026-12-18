@@ -1,0 +1,80 @@
+import { Worker } from 'bullmq';
+import { redisConnection } from '../config/redis.js';
+import { connectDB } from '../config/db.js';
+import { triggerRippleEngagement } from '../services/rippleService.js';
+import { getBrowserContext } from '../services/playwrightService.js';
+import logger from '../utils/logger.js';
+
+/**
+ * 🌊 Ripple Worker
+ * Listens for COMPLETED tweets and triggers the Engagement Pod
+ */
+const startRippleWorker = async () => {
+  await connectDB();
+  console.log('[Ripple] 🌊 Neural Ripple Worker Active.');
+
+  // 1. Monitor Main Queue for Success
+  const mainQueueEvents = new Worker('tweetQueue', async (job) => {
+    // This is a separate worker for engagement tasks
+    if (job.data.type === 'engagement') {
+      return processEngagement(job.data);
+    }
+  }, { connection: redisConnection });
+
+  // 2. Intercept Completed Jobs from the main worker logic
+  // (Since we can't edit worker.js, we use QueueEvents to listen globally)
+  const { QueueEvents } = await import('bullmq');
+  const queueEvents = new QueueEvents('tweetQueue', { connection: redisConnection });
+
+  queueEvents.on('completed', async ({ jobId, returnvalue }) => {
+    try {
+      // Fetch the original job data
+      const { Queue } = await import('bullmq');
+      const q = new Queue('tweetQueue', { connection: redisConnection });
+      const job = await q.getJob(jobId);
+      
+      if (job && !job.data.type) { // Only for REAL posts, not engagement tasks
+        await triggerRippleEngagement(job.data.postId, job.data.accountId);
+      }
+    } catch (err) {
+      console.error('[Ripple] ❌ Listener Error:', err.message);
+    }
+  });
+};
+
+const processEngagement = async (data) => {
+  const { targetUsername, accountId, action } = data;
+  const { context, release } = await getBrowserContext(accountId);
+  const page = await context.newPage();
+
+  try {
+    logger.info(`[Ripple] 🤺 Agent performing ${action} on @${targetUsername}`);
+    
+    // 1. Go to target profile
+    await page.goto(`https://x.com/${targetUsername}`, { waitUntil: 'domcontentloaded' });
+    
+    // 2. Find the latest tweet (simplified for zero-touch)
+    const tweet = page.locator('[data-testid="tweet"]').first();
+    await tweet.waitFor({ timeout: 15000 });
+
+    if (action.includes('like')) {
+      const likeBtn = tweet.locator('[data-testid="like"]');
+      await likeBtn.click({ force: true });
+    }
+
+    if (action.includes('rt')) {
+      const rtBtn = tweet.locator('[data-testid="retweet"]');
+      await rtBtn.click();
+      await page.locator('[data-testid="retweetConfirm"]').click();
+    }
+
+    logger.info(`[Ripple] ✅ Engagement successful`);
+  } catch (err) {
+    logger.error(`[Ripple] ❌ Engagement failed: ${err.message}`);
+  } finally {
+    await context.close();
+    release();
+  }
+};
+
+startRippleWorker();

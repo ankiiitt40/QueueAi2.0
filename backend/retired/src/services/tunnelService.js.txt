@@ -1,0 +1,80 @@
+import { Server } from 'socket.io';
+import logger from '../utils/logger.js';
+import TwitterAccount from '../models/TwitterAccount.js';
+import User from '../models/User.js';
+
+/**
+ * 🛰️ NEURAL TUNNEL SERVICE
+ * Manages the secure socket bridge between local PC and Render Backend
+ */
+export const initTunnel = (server) => {
+  const io = new Server(server, {
+    cors: {
+      origin: "*",
+      methods: ["GET", "POST"]
+    }
+  });
+
+  logger.info('[Tunnel] 🚀 Neural Gateway Initialized.');
+
+  io.on('connection', (socket) => {
+    logger.info(`[Tunnel] 🔌 New connection attempt: ${socket.id}`);
+
+    // 🔑 AUTHENTICATION & SYNC
+    socket.on('sync:initiate', async (data) => {
+      const { linkToken, userId } = data;
+      logger.info(`[Tunnel] 🎟️ Sync request received for User: ${userId}`);
+      
+      // Store socket in room based on userId for targeted communication
+      socket.join(`user:${userId}`);
+      socket.emit('sync:ready', { status: 'waiting_for_browser' });
+    });
+
+    // 📡 RECEIVE SESSION DATA (The "Magic" Payload)
+    socket.on('sync:payload', async (payload) => {
+      try {
+        const { userId, username, authToken, ct0, cookies, userAgent, storageState } = payload;
+        logger.info(`[Tunnel] 📦 Session payload received for @${username}`);
+
+        // 🛡️ TIER CHECK: Limit to 1 agent for free users
+        const user = await User.findById(userId);
+        const existingCount = await TwitterAccount.countDocuments({ user: userId });
+        
+        if (user.plan === 'free' && existingCount >= 1) {
+          socket.emit('sync:error', { message: 'Neural Limit Reached: Upgrade to Elite for more agents.' });
+          return;
+        }
+
+        // 🔄 UPSERT: Update if exists, else create
+        const account = await TwitterAccount.findOneAndUpdate(
+          { username, user: userId },
+          { 
+            username, 
+            user: userId,
+            authToken, 
+            ct0, 
+            cookies, 
+            userAgent, 
+            storageState,
+            isActive: true,
+            isVerified: true
+          },
+          { upsert: true, new: true }
+        );
+
+        logger.info(`[Tunnel] ✅ Account @${username} synchronized successfully!`);
+        socket.emit('sync:success', { accountId: account._id });
+        
+      } catch (err) {
+        logger.error(`[Tunnel] ❌ Sync failed: ${err.message}`);
+        socket.emit('sync:error', { message: err.message });
+      }
+    });
+
+    socket.on('disconnect', () => {
+      logger.info(`[Tunnel] 🔌 Connection closed: ${socket.id}`);
+    });
+  });
+
+  return io;
+};

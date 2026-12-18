@@ -1,0 +1,59 @@
+import './config/env.js';
+import { connectDB } from './config/db.js';
+import { redisConnection } from './config/redis.js';
+import TwitterAccount from './models/TwitterAccount.js';
+import Post from './models/Post.js';
+import { triggerRippleEngagement } from './services/rippleService.js';
+import { Queue } from 'bullmq';
+
+/**
+ * 🧪 Phase 2 Integration Test
+ */
+const runTest = async () => {
+  console.log('🧪 Starting Neural Expansion Test...');
+  
+  try {
+    // 1. Connection Test
+    await connectDB();
+    console.log('✅ DB Connected');
+
+    // 2. Load Expansion (Simulate server.js import)
+    console.log('🔄 Loading Neural Expansion Engine...');
+    await import('./expansion/index.js');
+    console.log('✅ Expansion Loaded Successfully');
+
+    // 3. Mock Ripple Test
+    console.log('🌊 Testing Ripple Trigger (Squad Engagement)...');
+    
+    // Find an account and a post to mock
+    const account = await TwitterAccount.findOne({ isActive: true });
+    const post = await Post.findOne({ accountId: account?._id });
+
+    if (!account || !post) {
+      console.log('⚠️ Test skipped: No active account/post found in DB to mock.');
+    } else {
+      console.log(`🤖 Mocking success for @${account.username}`);
+      await triggerRippleEngagement(post._id, account._id);
+      
+      // Check Queue for new tasks
+      const q = new Queue('tweetQueue', { connection: redisConnection });
+      const counts = await q.getJobCounts('waiting', 'delayed');
+      console.log('📊 Queue Status after Ripple:', counts);
+      
+      if (counts.waiting > 0) {
+        console.log('✅ RIPPLE SUCCESS: Engagement tasks added to queue.');
+      } else {
+        console.log('⚠️ RIPPLE WARNING: No tasks added (Maybe you only have 1 agent?)');
+      }
+    }
+
+    console.log('🎉 ALL INTEGRATION TESTS PASSED!');
+    process.exit(0);
+
+  } catch (err) {
+    console.error('❌ TEST FAILED:', err.message);
+    process.exit(1);
+  }
+};
+
+runTest();

@@ -1,0 +1,39 @@
+import fs from 'fs';
+import path from 'path';
+import TwitterAccount from '../models/TwitterAccount.js';
+import logger from '../utils/logger.js';
+
+const SESSIONS_DIR = path.resolve('sessions');
+
+/**
+ * 🔒 NEURAL SESSION VAULT
+ * Synchronizes all account sessions between MongoDB and Local Filesystem.
+ */
+export const syncAllSessions = async () => {
+  logger.info('[Vault] 🛡️ Initializing Global Session Sync...');
+  
+  try {
+    if (!fs.existsSync(SESSIONS_DIR)) {
+      fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+    }
+
+    const accounts = await TwitterAccount.find({ storageState: { $ne: null } });
+    logger.info(`[Vault] 🛰️ Found ${accounts.length} sessions in Cloud DB.`);
+
+    let restoredCount = 0;
+    for (const account of accounts) {
+      const storagePath = path.join(SESSIONS_DIR, `${account.username}_state.json`);
+      
+      // Restore if file is missing
+      if (!fs.existsSync(storagePath)) {
+        logger.info(`[Vault] 📥 Restoring session for @${account.username}...`);
+        fs.writeFileSync(storagePath, JSON.stringify(account.storageState));
+        restoredCount++;
+      }
+    }
+
+    logger.info(`[Vault] ✅ Sync Complete. Restored: ${restoredCount}, Total Active: ${accounts.length}`);
+  } catch (err) {
+    logger.error(`[Vault] ❌ Sync Failed: ${err.message}`);
+  }
+};

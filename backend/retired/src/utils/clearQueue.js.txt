@@ -1,0 +1,26 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+
+import { Queue } from 'bullmq';
+import Redis from 'ioredis';
+import dotenv from 'dotenv';
+dotenv.config();
+
+const REDIS_URL = process.env.REDIS_URL;
+
+const clearQueue = async () => {
+  console.log('🧹 Purging tweetQueue...');
+  const connection = new Redis(REDIS_URL, { 
+    maxRetriesPerRequest: null,
+    tls: REDIS_URL.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined
+  });
+
+  const tweetQueue = new Queue('tweetQueue', { connection });
+
+  await tweetQueue.obliterate({ force: true });
+  console.log('✅ Queue obliterated.');
+
+  await connection.quit();
+  process.exit(0);
+};
+
+clearQueue();

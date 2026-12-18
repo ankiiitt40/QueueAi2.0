@@ -1,0 +1,34 @@
+
+import dotenv from 'dotenv';
+dotenv.config();
+
+async function run() {
+  const mongoose = (await import('mongoose')).default;
+  const TwitterAccount = (await import('./src/models/TwitterAccount.js')).default;
+
+  try {
+    await mongoose.connect(process.env.MONGO_URI);
+    console.log('Connected to MongoDB');
+
+    const account = await TwitterAccount.findOne({ username: 'Ankyyy1111' });
+    if (!account) {
+      console.log('Account @Ankyyy1111 not found');
+    } else {
+      console.log('--- Account Analysis: @Ankyyy1111 ---');
+      console.log('isActive:', account.isActive);
+      console.log('needsReconnect:', account.needsReconnect);
+      console.log('expiresAt:', account.expiresAt);
+      console.log('Current Time:', new Date());
+      console.log('isExpired:', account.expiresAt ? new Date() > account.expiresAt : 'N/A');
+      console.log('Has Refresh Token:', !!account.refreshToken);
+      console.log('------------------------------------');
+    }
+
+    process.exit(0);
+  } catch (err) {
+    console.error('Error:', err);
+    process.exit(1);
+  }
+}
+
+run();

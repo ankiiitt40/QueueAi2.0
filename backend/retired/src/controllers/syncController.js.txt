@@ -1,0 +1,133 @@
+import { chromium } from 'playwright';
+import TwitterAccount from '../models/TwitterAccount.js';
+import { AppError } from '../utils/AppError.js';
+import logger from '../utils/logger.js';
+import fs from 'fs';
+
+/**
+ * 🛰️ INITIATE DIRECT BROWSER SYNC
+ * Opens a headed browser window for the user to login manually.
+ */
+export const initiateSync = async (req, res, next) => {
+  try {
+    const userId = req.user._id;
+    logger.info(`[Sync] 🚀 Triggering Background Browser Sync for User: ${userId}`);
+
+    // 1. Respond to Frontend IMMEDIATELY to prevent timeout
+    res.status(200).json({
+      status: 'success',
+      message: 'Neural bridge initiating. Browser window will appear shortly.'
+    });
+
+    // 2. Launch Browser in Background
+    (async () => {
+      let browser;
+      try {
+        logger.info(`[Sync] 🛸 Starting Neural Browser Engine...`);
+        browser = await chromium.launch({ 
+          headless: process.env.NODE_ENV === 'production',
+          args: [
+            '--start-maximized', 
+            '--disable-blink-features=AutomationControlled',
+            '--no-sandbox',
+            '--disable-setuid-sandbox'
+          ]
+        });
+        
+        const context = await browser.newContext({
+          viewport: null,
+          userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
+        });
+
+        const page = await context.newPage();
+        
+        logger.info(`[Sync] 🌐 Navigating to Twitter Auth Gateway...`);
+        try {
+          await page.goto('https://twitter.com/i/flow/login', { 
+            waitUntil: 'domcontentloaded',
+            timeout: 60000 
+          });
+        } catch (e) {
+          logger.warn(`[Sync] ⚠️ Primary gateway timeout, trying backup...`);
+          await page.goto('https://x.com/login', { waitUntil: 'load', timeout: 30000 }).catch(() => {});
+        }
+
+        logger.info(`[Sync] 🖥️ Browser window active.`);
+
+        // 3. Monitor for Login Success
+        const pollTimer = setInterval(async () => {
+          try {
+            const cookies = await context.cookies();
+            const authToken = cookies.find(c => c.name === 'auth_token')?.value;
+            const ct0 = cookies.find(c => c.name === 'ct0')?.value;
+
+            if (authToken) {
+              logger.info(`[Sync] 🎯 Neural tokens detected. Finalizing...`);
+              
+              await humanDelay(1500, 3000);
+
+              let username = 'unknown_agent';
+              try {
+                 const url = page.url();
+                 if (url.includes('x.com/') && !url.includes('/login') && !url.includes('/home')) {
+                    username = url.split('/').pop().split('?')[0];
+                 }
+                 
+                 if (username === 'unknown_agent' || username === 'home') {
+                    const accountBtn = await page.locator('[data-testid="SideNav_AccountSwitcher_Button"]').first();
+                    if (await accountBtn.isVisible()) {
+                      const text = await accountBtn.innerText();
+                      const match = text.match(/@([a-zA-Z0-9_]+)/);
+                      if (match) username = match[1];
+                    }
+                 }
+              } catch (e) {}
+
+              if (username === 'unknown_agent' || username === 'home') {
+                 username = `agent_${Math.random().toString(36).substring(7)}`;
+              }
+
+              const storageState = await context.storageState();
+
+              await TwitterAccount.findOneAndUpdate(
+                { username, user: userId },
+                { username, user: userId, authToken, ct0: ct0 || '', cookies, storageState, isActive: true, isVerified: true },
+                { upsert: true, new: true, returnDocument: 'after' }
+              );
+
+              logger.info(`[Sync] ✅ Agent @${username} linked.`);
+              
+              const io = req.app.get('io');
+              if (io) {
+                io.to(userId.toString()).emit('sync:success', { username });
+              }
+              
+              clearInterval(pollTimer);
+              setTimeout(async () => { await browser.close().catch(() => {}); }, 2000);
+            }
+          } catch (err) {
+            clearInterval(pollTimer);
+            await browser?.close().catch(() => {});
+          }
+        }, 2000);
+
+        // Safety timeout (10 mins)
+        setTimeout(async () => {
+           clearInterval(pollTimer);
+           await browser?.close().catch(() => {});
+        }, 600000);
+
+      } catch (err) {
+        logger.error(`[Sync] 💥 Background Launch Failed: ${err.message}`);
+        const io = req.app.get('io');
+        if (io) io.to(userId.toString()).emit('sync:error', { message: 'Failed to launch browser' });
+        await browser?.close().catch(() => {});
+      }
+    })();
+
+  } catch (err) {
+    next(err);
+  }
+};
+
+const humanDelay = (min, max) => new Promise(r => setTimeout(r, Math.random() * (max - min) + min));

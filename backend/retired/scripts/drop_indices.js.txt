@@ -1,0 +1,36 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+import mongoose from 'mongoose';
+import dotenv from 'dotenv';
+import path from 'path';
+
+dotenv.config({ path: path.join(process.cwd(), '.env') });
+const mongodbUri = process.env.MONGO_URI;
+
+const dropIndices = async () => {
+  try {
+    console.log('🛰️ Connecting to Neural Database...');
+    if (!mongodbUri) throw new Error('MONGODB_URI not found in environment');
+    await mongoose.connect(mongodbUri);
+    
+    const collection = mongoose.connection.collection('twitteraccounts');
+    
+    console.log('🔍 Checking for Ghost Indices...');
+    const indexes = await collection.indexes();
+    console.log('Current Indices:', indexes.map(i => i.name));
+
+    if (indexes.find(i => i.name === 'twitterId_1')) {
+      console.log('🔥 Dropping Unique twitterId_1 index...');
+      await collection.dropIndex('twitterId_1');
+      console.log('✅ Index dropped successfully!');
+    } else {
+      console.log('✨ No conflicting indices found.');
+    }
+
+    process.exit(0);
+  } catch (err) {
+    console.error('❌ Error dropping indices:', err.message);
+    process.exit(1);
+  }
+};
+
+dropIndices();

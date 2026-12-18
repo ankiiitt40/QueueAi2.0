@@ -1,0 +1,21 @@
+import { Queue } from 'bullmq';
+import { redisConnection } from '../config/redis.js';
+
+const queueName = 'tweetQueue';
+
+export const tweetQueue = new Queue(queueName, {
+  connection: redisConnection,
+  defaultJobOptions: {
+    attempts: 5, // Increased for high resilience
+    backoff: {
+      type: 'exponential',
+      delay: 10000, // Wait 10s before first retry
+    },
+    removeOnComplete: { age: 3600, count: 100 }, // Keep some history for debugging
+    removeOnFail: { age: 86400 * 7 }, // Keep failures for 7 days
+    stackTraceLimit: 10
+  },
+  prefix: 'bq'
+});
+
+console.log(`Queue ${queueName} initialized`);

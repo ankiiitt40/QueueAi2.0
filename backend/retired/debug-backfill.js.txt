@@ -1,0 +1,24 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+import { connectDB } from './src/config/db.js';
+import TwitterAccount from './src/models/TwitterAccount.js';
+import { backfillNeuralQueue } from './src/services/scheduler.js';
+
+async function debugBackfill() {
+  await connectDB();
+  const account = await TwitterAccount.findOne({ username: 'Ankit' });
+  if (!account) {
+    console.log('Account not found');
+    process.exit(1);
+  }
+  console.log('Found Account:', account._id);
+  console.log('Starting Backfill...');
+  try {
+    await backfillNeuralQueue(account._id);
+    console.log('Backfill finished successfully');
+  } catch (err) {
+    console.error('Backfill failed:', err.message);
+  }
+  process.exit(0);
+}
+
+debugBackfill();

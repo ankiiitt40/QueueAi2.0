@@ -1,0 +1,47 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+import dotenv from 'dotenv';
+import path from 'path';
+import mongoose from 'mongoose';
+import IORedis from 'ioredis';
+
+dotenv.config({ path: path.resolve(process.cwd(), '.env') });
+
+async function fullWipe() {
+  console.log('\n--- 🌪️ [NEURAL WIPE] Starting Atomic System Purge ---');
+  
+  if (!process.env.MONGO_URI) {
+    console.error('❌ MONGO_URI missing in .env');
+    process.exit(1);
+  }
+
+  try {
+    // 1. Connect to DB
+    await mongoose.connect(process.env.MONGO_URI);
+    console.log('✅ Connected to MongoDB.');
+
+    // 2. Delete all Posts via direct collection access (bypass models)
+    const postCol = mongoose.connection.collection('posts');
+    const postRes = await postCol.deleteMany({});
+    console.log(`🗑️ Database: Deleted ${postRes.deletedCount} posts.`);
+
+    // 3. Reset accounts status
+    const accCol = mongoose.connection.collection('twitteraccounts');
+    const accRes = await accCol.updateMany({}, { 
+      $set: { isActive: true, needsReconnect: false }
+    });
+    console.log(`🔧 Database: Reset ${accRes.modifiedCount} accounts.`);
+
+    // 4. Connect to Redis & Obliterate everything
+    const redis = new IORedis(process.env.REDIS_URL);
+    await redis.flushall();
+    console.log('🔥 Redis: All queues obliterated.');
+
+    console.log('✨ [NEURAL WIPE] System is now a Clean Slate.');
+    process.exit(0);
+  } catch (error) {
+    console.error('❌ Wipe Failed:', error);
+    process.exit(1);
+  }
+}
+
+fullWipe();

@@ -1,0 +1,42 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+import { execSync } from 'child_process';
+import { spawn } from 'child_process';
+
+console.log('🚀 [Force-Start] Detecting ghost processes on port 5000...');
+
+try {
+    const stdout = execSync('netstat -ano | findstr :5000').toString();
+    const lines = stdout.split('\n');
+    const pids = new Set();
+
+    lines.forEach(line => {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length > 4) {
+            const pid = parts[parts.length - 1];
+            if (pid && pid !== '0') pids.add(pid);
+        }
+    });
+
+    if (pids.size > 0) {
+        console.log(`⚔️ [Force-Start] Found PIDs: ${Array.from(pids).join(', ')}. Terminating...`);
+        pids.forEach(pid => {
+            try {
+                execSync(`taskkill /f /pid ${pid}`);
+                console.log(`✅ [Force-Start] PID ${pid} terminated.`);
+            } catch (e) {
+                console.log(`⚠️ [Force-Start] Could not kill PID ${pid}.`);
+            }
+        });
+    } else {
+        console.log('✨ [Force-Start] Port 5000 is already clean.');
+    }
+} catch (error) {
+    console.log('✨ [Force-Start] No active processes found on port 5000.');
+}
+
+console.log('🛰️ [Force-Start] Launching Neural Backend with new OAuth logic...');
+const server = spawn('node', ['src/server.js'], { stdio: 'inherit' });
+
+server.on('close', (code) => {
+    console.log(`[Backend] Process exited with code ${code}`);
+});

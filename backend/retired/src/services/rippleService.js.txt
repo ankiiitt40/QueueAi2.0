@@ -1,0 +1,45 @@
+import { Queue, QueueEvents } from 'bullmq';
+import { redisConnection } from '../config/redis.js';
+import TwitterAccount from '../models/TwitterAccount.js';
+import Post from '../models/Post.js';
+import logger from '../utils/logger.js';
+
+/**
+ * 🤺 Ripple Service (Engagement Pod)
+ * Handles auto-liking and auto-retweeting across agents
+ */
+export const triggerRippleEngagement = async (originalPostId, originalAccountId) => {
+  try {
+    const post = await Post.findById(originalPostId);
+    const originAccount = await TwitterAccount.findById(originalAccountId);
+    
+    if (!post || !originAccount) return;
+
+    // Find ALL other active agents (Squad)
+    const squad = await TwitterAccount.find({ 
+      _id: { $ne: originalAccountId },
+      isActive: true 
+    });
+
+    if (squad.length === 0) return;
+
+    logger.info(`[Ripple] 🌊 Triggering engagement ripple for @${originAccount.username}'s post. Squad size: ${squad.length}`);
+
+    const tweetQueue = new Queue('tweetQueue', { connection: redisConnection });
+
+    for (const agent of squad) {
+      // Add engagement task to queue
+      // Type: 'engagement' (We will need to handle this in a separate worker or a hook)
+      await tweetQueue.add('agentEngagement', {
+        type: 'engagement',
+        targetUsername: originAccount.username,
+        targetPostContent: post.content, // Since we don't have TweetId, we'll search by content
+        accountId: agent._id,
+        action: Math.random() > 0.5 ? 'like_rt' : 'like' // Randomize behavior
+      }, { priority: 3 }); // Low priority
+    }
+
+  } catch (err) {
+    logger.error(`[Ripple] ❌ Ripple trigger failed: ${err.message}`);
+  }
+};

@@ -1,0 +1,332 @@
+import { DateTime } from 'luxon';
+import Post from '../models/Post.js';
+import TwitterAccount from '../models/TwitterAccount.js';
+import logger from '../utils/logger.js';
+import { generateVisualPrompt } from './llmService.js';
+import { redisConnection } from '../config/redis.js';
+
+/**
+ * 🌍 NEURAL TIME ENGINE
+ * Calculates the next valid slot in the ACCOUNT'S local timezone.
+ */
+export const calculateNextSlot = (account) => {
+  const { timezone = 'UTC', schedulingMode = 'auto', preferredSlots = [] } = account;
+  
+  // 1. Current time in the Account's Zone
+  const nowInZone = DateTime.now().setZone(timezone);
+  
+  // 2. Define target slots (HH:mm)
+  // Auto mode uses peak times, Manual uses user defined slots
+  const targetSlots = schedulingMode === 'auto' 
+    ? ['09:00', '13:00', '18:00', '21:00'] 
+    : preferredSlots;
+
+  // 3. Find the first slot in the future (today or tomorrow)
+  let nextSlot = null;
+  
+  // Check today's slots
+  for (const slotStr of targetSlots.sort()) {
+    const [hour, minute] = slotStr.split(':').map(Number);
+    const candidate = nowInZone.set({ hour, minute, second: 0, millisecond: 0 });
+    
+    if (candidate > nowInZone) {
+      nextSlot = candidate;
+      break;
+    }
+  }
+
+  // 4. Fallback to first slot of tomorrow if all today's slots are passed
+  if (!nextSlot) {
+    const [hour, minute] = targetSlots.sort()[0].split(':').map(Number);
+    nextSlot = nowInZone.plus({ days: 1 }).set({ hour, minute, second: 0, millisecond: 0 });
+  }
+
+  // 5. Convert back to UTC for DB storage
+  return nextSlot.toUTC().toJSDate();
+};
+
+/**
+ * 🛰️ NEURAL SLOT PROJECTION
+ * Calculates multiple future slots based on frequency.
+ */
+export const calculateSlots = (account, count = 1) => {
+  const { timezone = 'UTC', settings = {} } = account;
+  const frequency = settings.frequencyValue || 4; // Posts per day
+  const intervalHours = Math.max(1, Math.floor(24 / frequency));
+  
+  const slots = [];
+  let lastTime = DateTime.now().setZone(timezone);
+
+  for (let i = 0; i < count; i++) {
+    const next = lastTime.plus({ hours: intervalHours }).set({ second: 0, millisecond: 0 });
+    slots.push(next.toUTC().toJSDate());
+    lastTime = next;
+  }
+  return slots;
+};
+
+/**
+ * 🛡️ REPLANNER: Anchors account to the new timezone-aware schedule
+ */
+export const replanAccount = async (accountId) => {
+  const account = await TwitterAccount.findById(accountId);
+  if (!account) return;
+
+  // Clear existing pending posts
+  await Post.deleteMany({ accountId, status: 'scheduled' });
+
+  // Generate a fresh anchored queue (Fill next 24h)
+  await backfillNeuralQueue(accountId);
+};
+
+/**
+ * 🧠 BACKFILL: Ensures the neural queue is never empty
+ */
+export const backfillNeuralQueue = async (accountId) => {
+  const account = await TwitterAccount.findById(accountId);
+  if (!account) return;
+
+  logger.info(`[Scheduler] 🧠 Backfilling slots for @${account.username} (Niche: ${account.context?.niche || 'General'})`);
+
+  // 1. CONCURRENCY LOCK: Prevent double-bursts for the same account
+  const lockKey = `lock:backfill:${accountId}`;
+  const lockAcquired = await redisConnection.set(lockKey, 'locked', 'NX', 'PX', 300000); // 5 min lock
+  if (!lockAcquired) {
+    logger.warn(`[Scheduler] ⚠️ Backfill already in progress for @${account.username}. Skipping.`);
+    return;
+  }
+
+  const { frequencyValue = 4 } = account.settings || {};
+  const { runAgentTask } = await import('./agentService.js');
+  const { getRelevantTrends } = await import('./trendService.js');
+  const generatedContent = []; 
+
+  try {
+    // 2. PURGE OLD MISSION CONTENT (Post & Legacy Job models)
+    await Post.deleteMany({ accountId, status: 'scheduled' });
+    const Job = (await import('../models/Job.js')).default;
+    await Job.deleteMany({ accountId, status: 'scheduled' });
+
+  const intervalHours = Math.max(1, Math.floor(24 / frequencyValue));
+  const niche = account.context?.niche || 'technology';
+  
+  // 🎯 Fetch enough variety for the whole day
+  logger.info(`[Scheduler] 🔍 Synthesizing ${frequencyValue} unique intelligence vectors for mission: ${niche}`);
+  const baseTrends = await getRelevantTrends(niche, frequencyValue); 
+  
+  let anchorTime = DateTime.now().plus({ minutes: 5 }); // ⚡ FIRST POST NEARLY INSTANT
+
+  for (let i = 0; i < frequencyValue; i++) {
+    logger.info(`[Scheduler] 🛰️ Processing slot ${i+1}/${frequencyValue}...`);
+    // Skip adding interval for the very first post to make it appear NOW
+    if (i > 0) {
+      anchorTime = anchorTime.plus({ hours: intervalHours });
+    }
+    const scheduledAt = anchorTime.toUTC().toJSDate();
+
+    // Generate Intelligence with Retry Logic
+    let attempts = 0;
+    const maxAttempts = 3;
+    let success = false;
+
+    while (attempts < maxAttempts && !success) {
+      try {
+        const trend = baseTrends[i % baseTrends.length]; 
+        
+        logger.info(`[Scheduler] 🧠 Running Agent for topic: ${trend?.topic} (Attempt ${attempts + 1})`);
+        const agentOutput = await runAgentTask('autopost', account, { 
+          topic: trend?.topic || niche,
+          trends: trend ? [trend] : [],
+          skipCache: true,
+          isBatch: true,
+          previousContent: generatedContent.slice(-5) 
+        });
+
+        if (agentOutput?.content) {
+          // 🎨 Visual Intelligence Injection
+          let imagePrompt = null;
+          const { visualEnabled = false, imageFrequency = 0 } = account.settings || {};
+          
+          // Decide if this slot gets an image based on frequency
+          // e.g. if frequency is 4 and imageFreq is 2, every 2nd post gets an image
+          const shouldHaveImage = visualEnabled && (i % Math.max(1, Math.floor(frequencyValue / (imageFrequency || 1))) === 0);
+          
+          if (shouldHaveImage) {
+            logger.info(`[Scheduler] 🎨 Generating visual prompt for slot ${i}...`);
+            imagePrompt = await generateVisualPrompt(agentOutput.content, niche);
+            logger.info(`[Scheduler] ✅ Visual Prompt: ${imagePrompt.substring(0, 50)}...`);
+          }
+
+          const newPost = await Post.create({
+            accountId,
+            content: agentOutput.content,
+            imagePrompt,
+            type: 'tweet',
+            status: 'scheduled',
+            scheduledAt
+          });
+
+          // 🚀 Proactive BullMQ Scheduling
+          const { tweetQueue } = await import('../queue/tweetQueue.js');
+          const Job = (await import('../models/Job.js')).default;
+
+          const now = new Date();
+          const delay = Math.max(0, new Date(scheduledAt).getTime() - now.getTime());
+
+          const legacyJob = await Job.create({
+            user: account.user,
+            accountId: account._id,
+            tweet: agentOutput.content,
+            type: 'post',
+            contentType: 'tweet',
+            status: 'scheduled',
+            scheduledTime: scheduledAt
+          });
+
+          await tweetQueue.add('scheduledPost', {
+            jobId: legacyJob._id,
+            postId: newPost._id,
+            accountId: account._id,
+            tweet: agentOutput.content,
+            isAuto: true
+          }, {
+            delay, // 🎯 The "Magic" Delay
+            attempts: 3,
+            backoff: { type: 'exponential', delay: 60000 }
+          });
+
+          generatedContent.push(agentOutput.content);
+          success = true;
+          logger.info(`[Scheduler] ✅ Post created & Queued: ${newPost._id} | Delay: ${Math.round(delay/1000/60)}m`);
+          
+          // Neural Backoff
+          await new Promise(r => setTimeout(r, 1500));
+        } else {
+          throw new Error('Agent returned empty content');
+        }
+      } catch (err) {
+        attempts++;
+        logger.warn(`[Scheduler] ⚠️ Attempt ${attempts} failed for slot ${i}: ${err.message}`);
+        if (attempts < maxAttempts) await new Promise(r => setTimeout(r, 2000 * attempts));
+      }
+    }
+
+    if (!success) {
+      logger.error(`[Scheduler] ❌ Failed to generate intelligence for slot ${i} after ${maxAttempts} attempts.`);
+    }
+  }
+  } finally {
+    await redisConnection.del(lockKey);
+  }
+  logger.info(`[Scheduler] ✨ Mission Synchronized: ${generatedContent.length}/${frequencyValue} nodes deployed.`);
+};
+
+/**
+ * 🛰️ SYSTEM BOOT: Initializes the scheduling watcher
+ */
+export const initScheduler = async () => {
+  logger.info('[Scheduler] 🤖 Neural Watcher initialized. Monitoring timelines...');
+  
+  // 1. GHOST ENGAGEMENT CYCLE (Every 60 minutes)
+  setInterval(async () => {
+    logger.info('[Scheduler] 🤖 Starting global Ghost Engagement cycle...');
+    const accounts = await TwitterAccount.find({ 'settings.autoEngagement': { $ne: false } });
+    for (const acc of accounts) {
+      const { scrapeAndReplyNotifications } = await import('./playwrightService.js');
+      await scrapeAndReplyNotifications(acc.username, {
+        niche: acc.context?.niche || 'General',
+        tone: acc.context?.tone || 'Professional',
+        bio: acc.bio || ''
+      });
+    }
+  }, 60 * 60 * 1000);
+
+  // 2. DAILY NEURAL SYNC (Every 24 hours)
+  setInterval(async () => {
+    logger.info('[Scheduler] 📈 Starting Daily Neural Sync (Metric Scraping)...');
+    const accounts = await TwitterAccount.find();
+    const { syncAccountMetrics } = await import('./analyticsService.js');
+    for (const acc of accounts) {
+      await syncAccountMetrics(acc._id);
+    }
+  }, 24 * 60 * 60 * 1000);
+
+  // 3. 🚑 NEURAL HEALTH WATCHER (Every 15 minutes)
+  const { initHealthWatcher } = await import('../worker/healthWorker.js');
+  initHealthWatcher();
+
+  // 4. 🛰️ NEURAL POST WATCHER (Every 60 seconds)
+  // This is the core dispatcher that moves scheduled posts to the execution queue
+  setInterval(async () => {
+    try {
+      const now = new Date();
+      // Find posts that are scheduled for now or earlier
+      const pendingPosts = await Post.find({
+        status: 'scheduled',
+        scheduledAt: { $lte: now }
+      }).populate('accountId');
+
+      for (const post of pendingPosts) {
+        // 🚑 NEURAL REPAIR: If accountId is missing or broken, try to find by username
+        if (!post.accountId || !post.accountId.isActive) {
+          logger.info(`[Scheduler] 🚑 broken link detected for post ${post._id}. Attempting auto-repair...`);
+          // Note: We'd need the username from the post if possible, but currently Post model stores accountId.
+          // If accountId is null, it means the reference is dead. 
+          // We'll skip for now but log for deep analysis.
+          logger.warn(`[Scheduler] ⚠️ Skipping post ${post._id}: Account missing or inactive`);
+          continue;
+        }
+
+        logger.info(`[Scheduler] 🚀 Dispatching node ${post._id} for @${post.accountId.username}`);
+        
+        // Mark as processing immediately to avoid double-pickup
+        post.status = 'processing';
+        await post.save();
+
+        const { tweetQueue } = await import('../queue/tweetQueue.js');
+        const Job = (await import('../models/Job.js')).default;
+
+        // Create the legacy Job record (for DB tracking)
+        const jobRecord = await Job.create({
+          user: post.accountId.user,
+          accountId: post.accountId._id,
+          tweet: post.content,
+          type: 'post',
+          contentType: post.type,
+          status: 'scheduled',
+          scheduledTime: post.scheduledAt
+        });
+
+        // Add to BullMQ for actual execution
+        await tweetQueue.add('dispatchPost', {
+          jobId: jobRecord._id,
+          postId: post._id,
+          accountId: post.accountId._id,
+          tweet: post.content,
+          isAuto: true
+        }, {
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 60000 }
+        });
+      }
+    } catch (err) {
+      logger.error(`[Scheduler] ❌ Watcher Error: ${err.message}`);
+    }
+  }, 60 * 1000);
+
+  // 5. 👻 GHOST ENGAGEMENT CYCLE (Every 3 hours)
+  setInterval(async () => {
+    logger.info('[Scheduler] 👻 Initiating global Ghost Protocol (Proactive Scouting)...');
+    const accounts = await TwitterAccount.find({ 'settings.autoEngagement': { $ne: false } });
+    for (const acc of accounts) {
+      const { searchAndEngage } = await import('./playwrightService.js');
+      await searchAndEngage(acc.username, {
+        niche: acc.context?.niche || 'General',
+        tone: acc.context?.tone || 'Professional',
+        bio: acc.bio || ''
+      });
+      // Neural Backoff between accounts
+      await new Promise(r => setTimeout(r, 5 * 60 * 1000));
+    }
+  }, 3 * 60 * 60 * 1000);
+};

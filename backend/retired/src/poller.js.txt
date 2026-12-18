@@ -1,0 +1,86 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+import './config/env.js';
+import { connectDB } from './config/db.js';
+import Job from './models/Job.js';
+import Post from './models/Post.js';
+import TwitterAccount from './models/TwitterAccount.js';
+import { notifyUser } from './services/socketService.js';
+
+const poll = async () => {
+  try {
+    // 1. Find jobs that are due
+    const jobs = await Job.find({ 
+      status: 'scheduled', 
+      scheduledTime: { $lte: new Date() } 
+    });
+
+    if (jobs.length === 0) {
+      process.stdout.write('.'); // Heartbeat
+      return;
+    }
+
+    process.stdout.write(`\n[Poller] 🎯 Found ${jobs.length} jobs to process.\n`);
+
+    for (const job of jobs) {
+      try {
+        const account = await TwitterAccount.findById(job.accountId);
+        if (!account) {
+          job.status = 'failed';
+          job.errorMessage = 'Account not found';
+          await job.save();
+          continue;
+        }
+
+        // --- HANDOFF TO QUEUE ---
+        job.status = 'queued';
+        await job.save();
+        
+        const { tweetQueue } = await import('./queue/tweetQueue.js');
+        await tweetQueue.add('scheduledDeploy', {
+          jobId: job._id,
+          accountId: account._id,
+          tweet: job.tweet
+        }, { priority: 2 }); // Standard priority
+
+        console.log(`[Poller] 🛰️ Job ${job._id} handed off to Neural Queue for @${account.username}`);
+
+        notifyUser(account.user, 'agent:status', { accountId: account._id, status: 'completed', message: 'Uplink closed. Deployment successful.' });
+        notifyUser(account.user, 'job:completed', { jobId: job._id, status: 'posted' });
+
+        console.log(`[Poller] ✅ Successfully posted for @${account.username}`);
+      } catch (err) {
+        console.error(`[Poller] ❌ Error processing job ${job._id}:`, err.message);
+        job.status = 'failed';
+        job.errorMessage = err.message;
+        await job.save();
+
+        await Post.findOneAndUpdate(
+          { accountId: job.accountId, content: job.tweet }, 
+          { status: 'failed', errorMessage: err.message }
+        );
+
+        notifyUser(account.user, 'agent:status', { accountId: job.accountId, status: 'failed', message: `Deployment failed: ${err.message}` });
+      }
+    }
+  } catch (err) {
+    console.error('[Poller] 💀 Critical Poller Error:', err.message);
+  }
+};
+
+const start = async () => {
+  try {
+    await connectDB();
+    console.log('[Poller] 🤖 Neural Poller Active | Running continuous loop...');
+    
+    while (true) {
+      await poll();
+      // Wait for 1 minute before next poll
+      await new Promise(r => setTimeout(r, 60000));
+    }
+  } catch (err) {
+    console.error('[Poller] 💀 Fatal Startup Error:', err.message);
+    process.exit(1);
+  }
+};
+
+start();

@@ -1,0 +1,24 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+/**
+ * 🧪 VAULT SYNC TEST
+ * Verifies if missing local sessions are restored from MongoDB.
+ */
+import { connectDB } from './src/config/db.js';
+import { syncAllSessions } from './src/services/sessionVault.js';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+async function testVault() {
+  console.log('--- 🛡️ [VAULT TEST] Starting Restoration Test ---');
+  
+  await connectDB();
+  
+  // 🔄 TRIGGER SYNC
+  await syncAllSessions();
+
+  console.log('✅ TEST COMPLETE! Check if the deleted session file is back in the /sessions folder.');
+  process.exit(0);
+}
+
+testVault();

@@ -1,0 +1,49 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+
+import { connectDB } from '../config/db.js';
+import Post from '../models/Post.js';
+import Job from '../models/Job.js';
+import TweetMemory from '../models/TweetMemory.js';
+import { Queue } from 'bullmq';
+import Redis from 'ioredis';
+import dotenv from 'dotenv';
+dotenv.config();
+
+const wipeData = async () => {
+  console.log('🚀 SYSTEM WIPE INITIATED...');
+  await connectDB();
+
+  try {
+    // 1. Wipe MongoDB Collections
+    console.log('📦 Wiping Posts...');
+    await Post.deleteMany({});
+    
+    console.log('📦 Wiping Jobs...');
+    await Job.deleteMany({});
+    
+    console.log('📦 Wiping Tweet Memories...');
+    await TweetMemory.deleteMany({});
+    
+    console.log('✅ MongoDB Cleaned.');
+
+    // 2. Wipe Redis Queue
+    const REDIS_URL = process.env.REDIS_URL;
+    const connection = new Redis(REDIS_URL, { 
+      maxRetriesPerRequest: null,
+      tls: REDIS_URL.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined
+    });
+
+    const tweetQueue = new Queue('tweetQueue', { connection });
+    await tweetQueue.obliterate({ force: true });
+    console.log('✅ Redis Queue Obliterated.');
+
+    await connection.quit();
+    console.log('✨ SYSTEM IS NOW FRESH. You can start generating new content.');
+    process.exit(0);
+  } catch (err) {
+    console.error(`❌ WIPE FAILED: ${err.message}`);
+    process.exit(1);
+  }
+};
+
+wipeData();

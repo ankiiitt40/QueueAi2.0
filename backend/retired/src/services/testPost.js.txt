@@ -1,0 +1,57 @@
+
+import { chromium } from 'playwright';
+import path from 'path';
+import fs from 'fs';
+import { connectDB } from '../config/db.js';
+import TwitterAccount from '../models/TwitterAccount.js';
+
+const runTestPost = async () => {
+  await connectDB();
+  const account = await TwitterAccount.findOne();
+  const username = account.username;
+  const storagePath = path.resolve('sessions', `${username}_state.json`);
+
+  console.log(`🚀 Testing Post for @${username}...`);
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({ storageState: storagePath });
+  const page = await context.newPage();
+
+  try {
+    console.log('1. Navigating to Compose...');
+    await page.goto('https://x.com/compose/post', { waitUntil: 'domcontentloaded' });
+    await new Promise(r => setTimeout(r, 5000));
+    await page.screenshot({ path: path.resolve('artifacts', 'test_1_compose.png') });
+
+    console.log('2. Finding Editor...');
+    const editor = page.locator('[data-testid="tweetTextarea_0"]');
+    if (await editor.isVisible()) {
+      console.log('✅ Editor found. Filling text...');
+      await editor.fill(`Diagnostic Test: ${new Date().toISOString()} #QueueAI`);
+      await new Promise(r => setTimeout(r, 2000));
+      await page.screenshot({ path: path.resolve('artifacts', 'test_2_filled.png') });
+
+      console.log('3. Clicking Post Button...');
+      const postBtn = page.locator('[data-testid="tweetButtonInline"], [data-testid="tweetButton"]');
+      await postBtn.click();
+      await new Promise(r => setTimeout(r, 5000));
+      await page.screenshot({ path: path.resolve('artifacts', 'test_3_after_click.png') });
+
+      const stillThere = await page.isVisible('[data-testid="tweetTextarea_0"]');
+      if (stillThere) {
+        console.error('❌ POST FAILED: Editor still visible.');
+      } else {
+        console.log('✅ POST SUCCESS: Editor disappeared.');
+      }
+    } else {
+      console.error('❌ Editor NOT found.');
+    }
+
+  } catch (err) {
+    console.error(`Test failed: ${err.message}`);
+  } finally {
+    await browser.close();
+    process.exit(0);
+  }
+};
+
+runTestPost();

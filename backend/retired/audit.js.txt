@@ -1,0 +1,90 @@
+import dotenv from 'dotenv';
+import { generateNeuralImage } from './src/services/imageService.js';
+import { getNeuralTrends } from './src/services/analyticsService.js';
+import { calculateNextSlot } from './src/services/scheduler.js';
+import { askLLMRaw } from './src/services/llmService.js';
+import mongoose from 'mongoose';
+import path from 'path';
+import fs from 'fs';
+
+dotenv.config();
+
+async function runAudit() {
+  console.log('🚀 --- QUEUEAI DEEP DIAGNOSTIC START ---');
+  
+  // 0. Connect to DB
+  try {
+    console.log('\n[0/4] 🗄️ Connecting to Database...');
+    await mongoose.connect(process.env.MONGO_URI);
+    console.log('✅ DB: Connected');
+  } catch (err) {
+    console.log('❌ DB: Connection failed - ' + err.message);
+  }
+
+  // 1. Image Generation Test
+  try {
+    console.log('\n[1/4] 📸 Testing Image Service...');
+    const imgPath = await generateNeuralImage('A futuristic AI brain connected to space', 'audit_test');
+    if (imgPath && fs.existsSync(imgPath)) {
+      console.log('✅ Image Service: WORKING');
+      if (fs.existsSync(imgPath)) fs.unlinkSync(imgPath); // Cleanup
+    } else {
+      console.log('❌ Image Service: FAILED (No image generated)');
+    }
+  } catch (err) {
+    console.log('❌ Image Service: CRASHED - ' + err.message);
+  }
+
+  // 2. Trend & LLM Strategy Test
+  try {
+    console.log('\n[2/4] 🧠 Testing Trend Intelligence...');
+    const mockAccount = { context: { niche: 'Technology', tone: 'Professional' } };
+    const trends = await getNeuralTrends(mockAccount);
+    if (trends && trends.length > 0 && trends[0].aiHook) {
+      console.log('✅ Trend Intelligence: WORKING (Hook: ' + trends[0].aiHook.substring(0, 50) + '...)');
+    } else {
+      console.log('❌ Trend Intelligence: FAILED (No trends in DB or hook gen failed)');
+    }
+  } catch (err) {
+    console.log('❌ Trend Intelligence: CRASHED - ' + err.message);
+  }
+
+  // 3. Scheduler Logic Test
+  try {
+    console.log('\n[3/4] 📅 Testing Neural Scheduler...');
+    const mockAccount = {
+      timezone: 'Asia/Kolkata',
+      settings: { schedulingMode: 'auto', postsPerDay: 4 }
+    };
+    const nextSlot = calculateNextSlot(mockAccount);
+    if (nextSlot instanceof Date) {
+      console.log('✅ Scheduler: WORKING');
+    } else {
+      console.log('❌ Scheduler: FAILED');
+    }
+  } catch (err) {
+    console.log('❌ Scheduler: CRASHED - ' + err.message);
+  }
+
+  // 4. LLM Connection Test
+  try {
+    console.log('\n[4/4] 🛰️ Testing LLM Core (Groq/OpenAI)...');
+    const response = await askLLMRaw('Hello, say only "Ready"');
+    if (response && response.includes('Ready')) {
+      console.log('✅ LLM Core: WORKING');
+    } else {
+      console.log('❌ LLM Core: FAILED');
+    }
+  } catch (err) {
+    console.log('❌ LLM Core: CRASHED - ' + err.message);
+  }
+
+  console.log('\n🏁 --- DIAGNOSTIC COMPLETE ---');
+  await mongoose.disconnect();
+  process.exit(0);
+}
+
+runAudit().catch(err => {
+  console.error(err);
+  process.exit(1);
+});

@@ -1,0 +1,72 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+
+import { Queue } from 'bullmq';
+import { redisConnection } from './src/config/redis.js';
+import { connectDB } from './src/config/db.js';
+import Post from './src/models/Post.js';
+import Job from './src/models/Job.js';
+
+async function rescue() {
+  console.log('🚀 Initiating Rescue Mission...');
+  await connectDB();
+
+  const tweetQueue = new Queue('tweetQueue', { connection: redisConnection, prefix: 'bq' });
+
+  // 1. Clear all current WAITING and ACTIVE jobs to avoid confusion
+  console.log('🧹 Clearing waiting/active jobs...');
+  await tweetQueue.drain();
+  // Note: drain only clears waiting. To clear active, we might need more aggressive measures but active is 0.
+
+  // 2. Find all posts that are 'scheduled' but missed their time (past time)
+  const now = new Date();
+  const missedPosts = await Post.find({
+    status: 'scheduled',
+    scheduledAt: { $lte: now }
+  });
+
+  console.log(`📡 Found ${missedPosts.length} missed posts.`);
+
+  if (missedPosts.length === 0) {
+    console.log('✅ No missed posts found. Everything is synchronized.');
+    process.exit(0);
+  }
+
+  // 3. Stagger them: Every 15 minutes one post
+  let delay = 0;
+  for (const post of missedPosts) {
+    console.log(`📦 Re-queuing post ${post._id} for @${post.accountId} with ${delay/1000/60}m delay`);
+    
+    // Create new legacy Job record
+    const jobRecord = await Job.create({
+      user: post.accountId.user, // Note: This might need population if not there, but we use the ID
+      accountId: post.accountId,
+      tweet: post.content,
+      type: 'post',
+      contentType: post.type,
+      status: 'scheduled',
+      scheduledTime: new Date(Date.now() + delay)
+    });
+
+    await tweetQueue.add('dispatchPost', {
+      jobId: jobRecord._id,
+      postId: post._id,
+      accountId: post.accountId,
+      tweet: post.content,
+      isAuto: true
+    }, {
+      delay,
+      attempts: 3,
+      backoff: { type: 'exponential', delay: 60000 }
+    });
+
+    delay += 15 * 60 * 1000; // 15 minute staggered delay
+  }
+
+  console.log('✨ Rescue Mission Complete. All missed nodes re-queued with staggered delays.');
+  process.exit(0);
+}
+
+rescue().catch(err => {
+  console.error('❌ Rescue Failed:', err);
+  process.exit(1);
+});

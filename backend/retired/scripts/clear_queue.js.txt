@@ -1,0 +1,37 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+import { Queue } from 'bullmq';
+import { redisConnection } from '../src/config/redis.js';
+import Post from '../src/models/Post.js';
+import { connectDB } from '../src/config/db.js';
+import logger from '../src/utils/logger.js';
+
+const obliterate = async () => {
+  try {
+    await connectDB();
+    logger.info('🧹 Starting Neural Queue Obliteration...');
+
+    const tweetQueue = new Queue('tweetQueue', { connection: redisConnection });
+    
+    // 1. Drain and obliterate the queue
+    await tweetQueue.obliterate({ force: true });
+    logger.info('✅ Redis Queue Obliterated.');
+
+    // 2. Reset ALL stuck posts to 'scheduled' so the scheduler picks them up with NEW IDs
+    const result = await Post.updateMany(
+      { status: { $in: ['processing', 'failed'] } },
+      { 
+        status: 'scheduled',
+        errorMessage: null 
+      }
+    );
+    logger.info(`✅ Reset ${result.modifiedCount} posts to scheduled state.`);
+
+    logger.info('🚀 System is now primed for fresh dispatch.');
+    process.exit(0);
+  } catch (err) {
+    logger.error(`❌ Obliteration failed: ${err.message}`);
+    process.exit(1);
+  }
+};
+
+obliterate();

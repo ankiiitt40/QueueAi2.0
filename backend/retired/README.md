@@ -1,0 +1,1 @@
+Archived source only. These files are not loaded, built or shipped in the container. Do not execute or restore old publishers, credential tools or reset scripts. Use the v4 queues, OAuth and the scoped reset utility described in REPAIR.md.

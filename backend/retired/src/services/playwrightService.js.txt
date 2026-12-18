@@ -1,0 +1,804 @@
+// Retired live browser integration. Controlled offline fixtures live in test/browser.test.js.
+throw new Error('Live browser automation disabled. Use X OAuth or manual handoff.');
+import { chromium } from 'playwright';
+// import stealthPkg from 'playwright-stealth';
+// const { withStealth } = stealthPkg;
+import { config } from '../config/env.js';
+import path from 'path';
+import fs from 'fs';
+import TwitterAccount from '../models/TwitterAccount.js';
+import logger from '../utils/logger.js';
+
+import { checkForBarriers } from '../expansion/identityGuardian.js';
+
+// --- EXPANSION HOOKS (DO NOT REMOVE) ---
+export const expansionHooks = {
+  onBeforeLocator: async (page, selector, username, userId) => {
+    if (username && userId) {
+      await checkForBarriers(page, username, userId);
+    }
+  },
+  customPosters: {} // Allows adding browserPostPoll, browserPostQuote, etc.
+};
+
+const SESSIONS_DIR = path.resolve('sessions');
+let globalBrowser = null;
+let activeBrowsers = 0;
+const BROWSER_LIMIT = 1; // 🛡️ CRITICAL: Keep at 1 for 512MB RAM environments (Render)
+
+const USER_AGENTS = [
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/121.0'
+];
+
+/**
+ * 🛠️ Singleton Launcher
+ */
+let currentHeadlessMode = null;
+
+const getOrLaunchBrowser = async (headless = true) => {
+  console.log(`[Browser] 🚀 getOrLaunchBrowser called (Requesting Headless: ${headless})`);
+
+  // 🛡️ Explicitly check for DEBUG_BROWSER override
+  const isLinux = process.platform === 'linux';
+  const forceHeadful = !isLinux && process.env.DEBUG_BROWSER === 'true';
+  const finalHeadless = process.env.NODE_ENV === 'production' ? true : false;
+
+  console.log(`[Browser] 🛰️ Final Headless Mode: ${finalHeadless} (Platform: ${process.platform})`);
+
+  if (globalBrowser && globalBrowser.isConnected() && currentHeadlessMode === finalHeadless) {
+    console.log(`[Browser] ✅ Reusing existing browser instance.`);
+    return globalBrowser;
+  }
+
+  if (globalBrowser) {
+    console.log(`[Browser] 🔄 Closing existing browser (mode change to ${finalHeadless})...`);
+    await globalBrowser.close().catch(() => {});
+  }
+
+  currentHeadlessMode = finalHeadless;
+  const chromePath = process.platform === 'win32' ? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' : null;
+  const executablePath = (chromePath && fs.existsSync(chromePath)) ? chromePath : undefined;
+
+  console.log(`[Browser] 🛠️ Launching Chromium... path: ${executablePath || 'bundled'} | Headless: ${finalHeadless}`);
+  globalBrowser = await chromium.launch({
+    headless: finalHeadless,
+    executablePath,
+    args: [
+      '--disable-blink-features=AutomationControlled',
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage', // 🛡️ CRITICAL for Render
+      '--disable-gpu',
+      '--no-first-run',
+      '--no-zygote',
+      '--single-process',
+      '--disable-software-rasterizer',
+      '--disable-features=IsolateOrigins,site-per-process',
+      '--js-flags="--max-old-space-size=128"',
+      finalHeadless ? '--headless=new' : ''
+    ].filter(Boolean)
+  });
+  console.log(`[Browser] ✨ Chromium launched successfully!`);
+
+  return globalBrowser;
+};
+
+const humanDelay = (min = 500, max = 2000) =>
+  new Promise(r => setTimeout(r, Math.floor(Math.random() * (max - min + 1) + min)));
+
+const acquireBrowserSlot = async () => {
+  console.log(`[Browser] 🎟️ Requesting slot. Current active: ${activeBrowsers}`);
+  let waitTime = 0;
+  const MAX_WAIT = 45000; // 45 seconds max wait
+
+  while (activeBrowsers >= BROWSER_LIMIT) {
+    if (waitTime >= MAX_WAIT) {
+      console.log(`[Browser] ⚠️ Wait timeout reached. Forcing slot release & Browser Reset...`);
+      activeBrowsers = 0; // Emergency Reset
+      if (globalBrowser) {
+        await globalBrowser.close().catch(() => {});
+        globalBrowser = null;
+      }
+      break;
+    }
+    await new Promise(r => setTimeout(r, 1000));
+    waitTime += 1000;
+  }
+  activeBrowsers++;
+  console.log(`[Browser] ✅ Slot acquired. Active: ${activeBrowsers}`);
+};
+
+const releaseBrowserSlot = () => {
+  activeBrowsers = Math.max(0, activeBrowsers - 1);
+  console.log(`[Browser] 🔓 Slot released. Active: ${activeBrowsers}`);
+};
+
+// 🧹 EMERGENCY CLEANUP
+export const forceResetBrowsers = async () => {
+  console.log('[Browser] 🧹 Manual cleanup triggered.');
+  activeBrowsers = 0;
+  if (globalBrowser) {
+    await globalBrowser.close().catch(() => {});
+    globalBrowser = null;
+  }
+};
+
+export const getVisibleLocator = async (page, selector, username = null, userId = null) => {
+  // --- EXPANSION INTERCEPTOR ---
+  if (expansionHooks.onBeforeLocator) {
+    await expansionHooks.onBeforeLocator(page, selector, username, userId);
+  }
+
+  const locator = page.locator(selector);
+  const count = await locator.count();
+
+  if (count === 0) throw new Error(`Selector not found: ${selector}`);
+
+  if (count > 1) {
+    // 🥇 Priority: Inside a Modal
+    const modalLocator = page.locator(`[role="dialog"] ${selector}`).first();
+    if (await modalLocator.isVisible()) return modalLocator;
+
+    // 🥈 Priority: Inside a DraftEditor root
+    const editorRoot = page.locator(`.DraftEditor-root ${selector}`).first();
+    if (await editorRoot.isVisible()) return editorRoot;
+  }
+
+  // Final fallback: First visible one
+  return locator.filter({ visible: true }).first();
+};
+
+export const getBrowserContext = async (username) => {
+  const isBackground = process.env.DEBUG_BROWSER === 'true' ? false : true;
+  const browser = await getOrLaunchBrowser(isBackground);
+
+  const account = await TwitterAccount.findOne({ username });
+  if (!account) throw new Error(`Account @${username} not found in DB`);
+
+  await acquireBrowserSlot();
+
+  try {
+    const storagePath = path.resolve(SESSIONS_DIR, `${username}_state.json`);
+
+  // 🔄 HYBRID SYNC: If file is missing (Render restart), restore from DB
+  if (!fs.existsSync(storagePath) && account.storageState) {
+    console.log(`[Ghost] 📥 Restoring session from DB for @${username}...`);
+    if (!fs.existsSync(SESSIONS_DIR)) fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+    fs.writeFileSync(storagePath, JSON.stringify(account.storageState));
+  }
+
+  // Stealth 2.0: Randomized Identity
+  const userAgent = USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
+  const viewport = {
+    width: 1280,
+    height: 720
+  };
+
+  const contextOptions = {
+    userAgent,
+    viewport,
+    deviceScaleFactor: 1,
+    locale: 'en-US',
+    timezoneId: 'UTC'
+  };
+
+  if (fs.existsSync(storagePath)) {
+    contextOptions.storageState = storagePath;
+  }
+
+  // 🛡️ Proxy Integration
+  const { proxy } = account?.settings || {};
+  if (proxy && proxy.server) {
+    contextOptions.proxy = {
+      server: proxy.server,
+      username: proxy.username,
+      password: proxy.password
+    };
+  }
+
+  const context = await browser.newContext(contextOptions);
+
+  // 🔑 NEURAL COOKIE INJECTION: Inject manual tokens from Browser-Sync
+  if (account.authToken) {
+    const cookies = [
+      // 🐦 X.com Domains
+      { name: 'auth_token', value: account.authToken, domain: '.x.com', path: '/', httpOnly: true, secure: true, sameSite: 'None' },
+      { name: 'ct0', value: account.ct0 || '', domain: '.x.com', path: '/', httpOnly: false, secure: true, sameSite: 'None' },
+      // 🐦 Legacy Twitter Domains (Safety Fallback)
+      { name: 'auth_token', value: account.authToken, domain: '.twitter.com', path: '/', httpOnly: true, secure: true, sameSite: 'None' },
+      { name: 'ct0', value: account.ct0 || '', domain: '.twitter.com', path: '/', httpOnly: false, secure: true, sameSite: 'None' }
+    ];
+
+    // Also include captured cookies from the sync payload if available
+    const capturedCookies = account.cookies || [];
+    const finalCookies = [...cookies];
+
+    // Merge without duplicates
+    capturedCookies.forEach(cc => {
+      if (!finalCookies.find(fc => fc.name === cc.name)) {
+        finalCookies.push({
+          ...cc,
+          domain: cc.domain.startsWith('.') ? cc.domain : `.${cc.domain}` // Standardize
+        });
+      }
+    });
+
+    await context.addCookies(finalCookies);
+    logger.info(`[Ghost] 🔑 Neural session injected (${finalCookies.length} cookies) for @${username}`);
+  }
+
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+  });
+
+  return { context, release: releaseBrowserSlot };
+  } catch (err) {
+    releaseBrowserSlot();
+    throw err;
+  }
+};
+
+export const createLoginSession = async (providedUsername = null, userId = null) => {
+  logger.info(`[Ghost] 🚀 Initiating Persistent Stealth Login... ${providedUsername ? `@${providedUsername}` : '(Automatic Detection Mode)'}`);
+
+  // Use system Chrome if available (Windows)
+  const chromePath = process.platform === 'win32' ? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' : null;
+  const executablePath = (chromePath && fs.existsSync(chromePath)) ? chromePath : undefined;
+
+  // 🛡️ MULTI-AGENT FIX: Use a unique directory for every NEW login attempt
+  // This ensures that when you add a second agent, you get a fresh login window.
+  const tempId = `login_${Date.now()}`;
+  const userDataDir = path.resolve('browser_data', tempId);
+  if (!fs.existsSync(userDataDir)) fs.mkdirSync(userDataDir, { recursive: true });
+
+  logger.info(`[Ghost] 🛠️ Using Chrome at: ${executablePath || 'Bundled Chromium'}`);
+
+  const browserContext = await chromium.launchPersistentContext(userDataDir, {
+    headless: process.env.NODE_ENV === 'production',
+    viewport: null,
+    ignoreDefaultArgs: ['--enable-automation'],
+    args: [
+      '--disable-blink-features=AutomationControlled',
+      '--start-maximized'
+    ]
+  });
+
+  const page = browserContext.pages().length > 0 ? browserContext.pages()[0] : await browserContext.newPage();
+
+  // 🛡️ Stealth Lite: Masks automation without triggering infobars
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'webdriver', { get: () => false });
+  });
+
+  try {
+    await page.goto('https://x.com/login', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.bringToFront();
+
+    return new Promise((resolve, reject) => {
+      let isFinished = false;
+
+      const timer = setTimeout(() => {
+        if (isFinished) return;
+        isFinished = true;
+        browserContext.close().catch(() => {});
+        reject(new Error('Login timeout (5m)'));
+      }, 300000);
+
+      // 🛡️ MANUAL CLOSE DETECTION
+      browserContext.on('close', () => {
+        if (isFinished) return;
+        isFinished = true;
+        clearTimeout(timer);
+        clearInterval(pollInterval);
+        reject(new Error('Browser window closed by user. Uplink aborted.'));
+      });
+
+      // 🕒 Polling for Auth State (Aggressive Mode)
+      const pollInterval = setInterval(async () => {
+        try {
+          if (isFinished) return;
+          const url = page.url();
+          const hasNav = await page.isVisible('[data-testid="SideNav_NewTweet_Button"], [data-testid="AppTabBar_Home_Link"]').catch(() => false);
+          const isLoggedIn = hasNav || url.includes('/home');
+
+          if (isLoggedIn && (url.includes('x.com') || url.includes('twitter.com'))) {
+            // 🕵️ AUTOMATIC USERNAME DETECTION
+            let username = providedUsername;
+            if (!username) {
+              username = await page.evaluate(() => {
+                const profileLink = document.querySelector('[data-testid="AppTabBar_Profile_Link"]');
+                return profileLink ? profileLink.getAttribute('href').replace('/', '').toLowerCase() : null;
+              });
+            } else {
+              username = username.toLowerCase();
+            }
+
+            if (!username) {
+              logger.info(`[Ghost] 📡 Logged in, but scouting for identity...`);
+              return;
+            }
+
+            logger.info(`[Ghost] 🎯 Polling DETECTED active session for @${username}`);
+
+            const sessionPath = path.join(SESSIONS_DIR, `${username}_state.json`);
+            if (!fs.existsSync(SESSIONS_DIR)) fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+
+            const state = await browserContext.storageState();
+            await browserContext.storageState({ path: sessionPath });
+
+            // 🕵️ EXTRACTION: Get auth_token and ct0 for legacy system compatibility
+            const cookies = state.cookies || [];
+            const authToken = cookies.find(c => c.name === 'auth_token')?.value;
+            const ct0 = cookies.find(c => c.name === 'ct0')?.value;
+
+            if (!authToken) {
+              logger.info(`[Ghost] 📡 Logged in, but waiting for auth_token cookie...`);
+              return;
+            }
+
+            // 🔄 CLOUD SYNC (Scoped to User)
+            const query = { username };
+            if (userId) query.user = userId;
+
+            const savedAccount = await TwitterAccount.findOneAndUpdate(query, {
+              storageState: state,
+              authToken,
+              ct0,
+              isActive: true
+            }, { upsert: true, new: true });
+
+            isFinished = true;
+            clearInterval(pollInterval);
+            clearTimeout(timer);
+            await browserContext.close().catch(() => {});
+
+            // 🧹 CLEANUP: Delete temporary browser data to save space
+            setTimeout(() => {
+              fs.rm(userDataDir, { recursive: true, force: true }, (err) => {
+                if (err) logger.error(`[Ghost] ⚠️ Failed to cleanup temp data: ${err.message}`);
+              });
+            }, 5000);
+
+            resolve({ success: true, username, account: savedAccount });
+          }
+        } catch (e) {
+          logger.error(`[Ghost] Polling error: ${e.message}`);
+        }
+      }, 2000);
+
+      page.on('framenavigated', async () => {
+        // Fallback: Frame navigation check (existing logic)
+        const url = page.url();
+        if (url.includes('/home') || url.includes('/explore')) {
+           // Polling will handle the actual capture
+           logger.info(`[Ghost] 📡 Page shifted to ${url}. Polling will finalize...`);
+        }
+      });
+    });
+  } catch (e) {
+    await browserContext.close();
+    throw e;
+  }
+};
+
+export const browserPostTweet = async (username, text, imagePath = null, userId = null) => {
+  const { context, release } = await getBrowserContext(username);
+  const page = await context.newPage();
+
+  try {
+    logger.info(`[Ghost] 🛰️ Attempting to post for @${username}`);
+
+    // 🛡️ ULTRA-LEAN RESOURCE BLOCKING: Save every byte of RAM
+    await page.route('**/*', (route) => {
+      const url = route.request().url().toLowerCase();
+      const resourceType = route.request().resourceType();
+
+      const blockedResources = ['media'];
+      const blockedDomains = ['google-analytics.com', 'analytics.twitter.com', 'doubleclick.net', 'facebook.com'];
+
+      if (blockedResources.includes(resourceType) || blockedDomains.some(d => url.includes(d))) {
+        return route.abort();
+      }
+      route.continue();
+    });
+
+    await page.goto('https://x.com/compose/post', { waitUntil: 'domcontentloaded', timeout: 60000 });
+
+    // 🛡️ ONBOARDING BYPASS: Check for common blocking popups
+    const overlays = [
+      'span:has-text("Got it")',
+      '[data-testid="OCF_Button_0"]',
+      'text="Accept all cookies"'
+    ];
+
+    for (const selector of overlays) {
+      try {
+        const btn = await page.$(selector);
+        if (btn) {
+          logger.info(`[Ghost] 🛡️ Dismissing overlay: ${selector}`);
+          await btn.click().catch(() => {});
+          await humanDelay(500, 1000);
+        }
+      } catch (e) {}
+    }
+
+    // 👁️ GHOST VISION: Check multiple possible selectors for the tweet box
+    const tweetSelectors = [
+      'textarea[aria-label="What\'s happening?"]',
+      'textarea[placeholder="What\'s happening?"]',
+      '[data-testid="tweetTextarea_0"]',
+      '[role="textbox"]',
+      'textarea'
+    ];
+
+    let editorHandle = null;
+    logger.info(`[Ghost] 🔍 Scanning for Neural Input Field (Max 15s patience)...`);
+
+    try {
+      editorHandle = await page.waitForSelector(tweetSelectors.join(', '), { timeout: 15000, state: 'visible' });
+      if (editorHandle) {
+        logger.info(`[Ghost] 🎯 Locked on target: tweet editor`);
+      }
+    } catch (e) {
+      logger.warn(`[Ghost] Editor wait failed: ${e.message}`);
+      editorHandle = null;
+    }
+
+    if (!editorHandle) {
+      // 🛡️ BARRIER DETECTION: If textarea is missing, check why
+      const pageUrl = page.url();
+      const pageText = await page.innerText('body');
+
+      if (pageUrl.includes('/login') || pageUrl.includes('/i/flow/login')) {
+         throw new Error('TWITTER_AUTH_FAILED: Session rejected/expired. Please update auth_token and ct0 in settings.');
+      }
+      if (pageText.includes('Verify your phone number') || pageText.includes('Enter the verification code') || pageText.includes('check your email')) {
+         throw new Error('TWITTER_IDENTITY_CHALLENGE: Verification/OTP required by Twitter');
+      }
+      if (pageText.includes('Account locked') || pageText.includes('unusual activity') || pageText.includes('automated behavior')) {
+         throw new Error('TWITTER_ACCOUNT_LOCKED: Twitter has restricted this account for unusual activity');
+      }
+
+      throw new Error(`UI_NOT_FOUND: Post editor not detected at ${pageUrl}. Please check if account is logged in.`);
+    }
+
+    logger.info(`[Browser] ✅ Editor located. Attempting focus...`);
+    const editor = page.locator(tweetSelectors.join(', ')).first();
+
+    // --- 🛡️ CONTENT CLEANING & VALIDATION ---
+    let cleanText = text;
+    // Remove meta-commentary (Note:..., Here's a draft:..., etc.) and markdown bold
+    cleanText = cleanText.replace(/(\(Note:.*?\)|Note:.*$|Here's a raw draft:.*$|\*\*)/gi, '').trim();
+
+    // Enforcement: 280 Chars Limit
+    if (cleanText.length > 280) {
+      console.log(`[Browser] ⚠️ Content too long (${cleanText.length} chars). Trimming to 280.`);
+      cleanText = cleanText.substring(0, 277) + "...";
+    }
+
+    await editor.click({ delay: 500, force: true }); // Use force to bypass masks
+    console.log(`[Browser] ⌨️ Typing clean text (${cleanText.length} chars)...`);
+    await page.keyboard.type(cleanText, { delay: 60 });
+    console.log(`[Browser] ✅ Typing complete.`);
+    await humanDelay(1500, 3000);
+
+    // 🖼️ IMAGE UPLOAD (If provided)
+    if (imagePath && fs.existsSync(imagePath)) {
+      console.log(`[Browser] 📸 Uploading neural imagery: ${imagePath}`);
+      const fileInput = await page.locator('input[type="file"][data-testid="fileInput"]').first();
+      await fileInput.setInputFiles(imagePath);
+
+      // Wait for image to upload (spinner/preview)
+      console.log(`[Browser] ⏳ Waiting for media attachment...`);
+      await page.waitForSelector('[data-testid="attachments"]', { timeout: 30000 });
+      await humanDelay(2000, 4000);
+    }
+
+    console.log(`[Browser] 🔎 Searching for active Post button...`);
+    const postBtn = await getVisibleLocator(page, '[role="dialog"] button:has-text("Post"), [data-testid="tweetButton"], [data-testid="tweetButtonInline"]', username, userId);
+
+    // 🛡️ MEDIA UPLOAD GUARD: Wait for button to become enabled (Max 20s for slow uploads)
+    console.log(`[Browser] ⏳ Waiting for Post button to become active...`);
+    try {
+      await page.waitForFunction((btn) => {
+        return btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true';
+      }, await postBtn.elementHandle(), { timeout: 20000 });
+      console.log(`[Browser] ✨ Button READY. Proceeding to click...`);
+    } catch (e) {
+      throw new Error('SUBMIT_BUTTON_NOT_READY: Post button remained disabled');
+    }
+
+    console.log(`[Browser] 🚀 Deploying Intelligence...`);
+    await postBtn.click({ delay: 100 });
+
+    await humanDelay(3000, 5000);
+    console.log(`[Browser] ✅ Deployment sequence complete.`);
+
+    // 🕵️ VERIFICATION: Multi-stage Success Check
+    console.log(`[Browser] 📡 Running multi-stage verification...`);
+    try {
+      // 🥇 CHECK 1: Wait for confirmed publication toast or modal close
+      const toastVisible = await page.waitForSelector('[data-testid="toast"]', { timeout: 10000 }).then(() => true).catch(() => false);
+      if (toastVisible) {
+        const updatedState = await context.storageState();
+        await TwitterAccount.findOneAndUpdate({ username }, { storageState: updatedState });
+        logger.info(`[Ghost] ✅ Post publication toast confirmed for @${username}`);
+        return { success: true };
+      }
+
+      return { success: false, status: 'UNKNOWN_OUTCOME', error: 'No confirmed publication toast detected' };
+    } catch (e) {
+      logger.warn(`[Ghost] ⚠️ Post verification uncertain: ${e.message}`);
+      return { success: false, status: 'UNKNOWN_OUTCOME', error: e.message };
+    }
+  } catch (err) {
+    logger.error(`[Ghost] ❌ Deployment failed for @${username}: ${err.message}`);
+    throw err;
+  } finally {
+    await context.close().catch(() => {});
+    if (globalBrowser) {
+       console.log(`[Browser] 🔄 Recycling browser for memory safety...`);
+       await globalBrowser.close().catch(() => {});
+       globalBrowser = null;
+    }
+    release();
+  }
+};
+
+export const browserPostThread = async (username, tweets, userId = null) => {
+  const { context, release } = await getBrowserContext(username);
+  const page = await context.newPage();
+
+  try {
+    await page.goto('https://x.com/compose/post', { waitUntil: 'domcontentloaded', timeout: 60000 });
+
+    for (let i = 0; i < tweets.length; i++) {
+      const editor = await getVisibleLocator(page, `[data-testid="tweetTextarea_${i}"]`);
+      await editor.fill(tweets[i]);
+      await humanDelay(1000, 2000);
+
+      if (i < tweets.length - 1) {
+        const addBtn = await getVisibleLocator(page, '[data-testid="addTweetButton"]');
+        await addBtn.click();
+        await page.waitForSelector(`[data-testid="tweetTextarea_${i+1}"]`, { timeout: 10000 });
+      }
+    }
+
+    const postBtn = await getVisibleLocator(page, '[data-testid="tweetButton"]');
+    await postBtn.click({ force: true });
+
+    await page.waitForSelector('[data-testid="toast"]', { timeout: 20000 }).catch(() => {});
+    return { success: true };
+  } finally {
+    await context.close();
+    release();
+  }
+};
+
+export const scrapeProfileStats = async (username) => {
+  const { context, release } = await getBrowserContext(username);
+  const page = await context.newPage();
+
+  try {
+    await page.goto(`https://x.com/${username}`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.waitForSelector('[data-testid="tweet"]', { timeout: 15000 }).catch(() => {});
+
+    const tweets = await page.$$eval('[data-testid="tweet"]', (elements) => {
+      return elements.slice(0, 10).map(el => {
+        const text = el.querySelector('[data-testid="tweetText"]')?.innerText || '';
+        const likes = el.querySelector('[data-testid="like"]')?.innerText || '0';
+        const retweets = el.querySelector('[data-testid="retweet"]')?.innerText || '0';
+        const views = el.querySelector('[aria-label*="views"]')?.innerText || '0';
+
+        return {
+          text,
+          likes: parseInt(likes.replace(/K/g, '000').replace(/M/g, '000000').replace(/[^0-9]/g, '')) || 0,
+          retweets: parseInt(retweets.replace(/K/g, '000').replace(/M/g, '000000').replace(/[^0-9]/g, '')) || 0,
+          views: parseInt(views.replace(/K/g, '000').replace(/M/g, '000000').replace(/[^0-9]/g, '')) || 0
+        };
+      });
+    });
+
+    return tweets;
+  } catch (err) {
+    logger.error(`[Ghost] ❌ Scraping failed for @${username}: ${err.message}`);
+    return [];
+  } finally {
+    await context.close();
+    release();
+  }
+};
+
+export const scrapeAndReplyNotifications = async (username, agentContext) => {
+  const { context, release } = await getBrowserContext(username);
+  const page = await context.newPage();
+
+  try {
+    logger.info(`[Engagement] 🛰️ Scanning notifications for @${username}`);
+    await page.goto('https://x.com/notifications', { waitUntil: 'domcontentloaded' });
+    if (page.url().includes('login')) throw new Error('SESSION_EXPIRED');
+
+    await humanDelay(3000, 5000);
+
+    const mentions = await page.locator('[data-testid="cellInnerDiv"]').all();
+    const newMentions = mentions.slice(0, 3);
+
+    for (const mention of newMentions) {
+      const textContent = await mention.innerText();
+      if (!textContent || textContent.includes('Replying to')) continue;
+
+      const { askLLMRaw } = await import('./llmService.js');
+      const replyPrompt = `
+        Reply to: "${textContent}"
+        Persona: Niche ${agentContext.niche}, Tone ${agentContext.tone}. Bio ${agentContext.bio}
+        Rule: Concise, in character, max 200 chars.
+      `;
+      const replyText = await askLLMRaw(replyPrompt);
+
+      if (replyText) {
+        const replyBtn = mention.locator('[data-testid="reply"]');
+        if (await replyBtn.isVisible()) {
+          await replyBtn.click();
+          await humanDelay(1000, 2000);
+          await (await page.waitForSelector('[data-testid="tweetTextarea_0"]')).fill(replyText);
+          await page.click('[data-testid="tweetButton"]');
+          logger.info(`[Engagement] ✅ Replied to mention on @${username}`);
+          await humanDelay(2000, 3000);
+        }
+      }
+    }
+  } catch (err) {
+    logger.error(`[Engagement] ❌ Notification cycle failed for @${username}: ${err.message}`);
+  } finally {
+    await context.close();
+    release();
+  }
+};
+
+/**
+ * 👻 GHOST PROTOCOL: Proactive Niche Engagement
+ * Searches for trending niche content and leaves high-value replies.
+ */
+export const searchAndEngage = async (username, agentContext) => {
+  const { context, release } = await getBrowserContext(username);
+  const page = await context.newPage();
+
+  try {
+    const query = encodeURIComponent(`${agentContext.niche} min_faves:50 lang:en`);
+    logger.info(`[Ghost] 🛰️ Scouting niche: ${agentContext.niche}`);
+
+    await page.goto(`https://x.com/search?q=${query}&f=live`, { waitUntil: 'domcontentloaded' });
+    await humanDelay(4000, 6000);
+
+    const tweets = await page.locator('[data-testid="tweet"]').all();
+    const targetTweet = tweets[Math.floor(Math.random() * Math.min(5, tweets.length))];
+
+    if (targetTweet) {
+      const tweetText = await targetTweet.innerText();
+      const { askLLMRaw } = await import('./llmService.js');
+
+      const replyPrompt = `
+        Context: You are scouting for high-impact engagement.
+        Tweet Found: "${tweetText.substring(0, 500)}"
+        Identity: Niche ${agentContext.niche}, Tone ${agentContext.tone}. Bio ${agentContext.bio}
+        Task: Write a high-value, insightful, or witty reply.
+        Rule: NO hashtags, NO emojis, max 180 chars. Be human.
+      `;
+
+      const replyText = await askLLMRaw(replyPrompt, 'strategy');
+
+      if (replyText) {
+        const replyBtn = targetTweet.locator('[data-testid="reply"]');
+        await replyBtn.click();
+        await page.waitForSelector('[data-testid="tweetTextarea_0"]', { timeout: 10000 });
+        await page.keyboard.type(replyText, { delay: 50 });
+        await humanDelay(1000, 2000);
+        await page.click('[data-testid="tweetButton"]');
+        logger.info(`[Ghost] ✅ Proactive engagement deployed for @${username}`);
+      }
+    }
+  } catch (err) {
+    logger.error(`[Ghost] ❌ Scouting failed for @${username}: ${err.message}`);
+  } finally {
+    await context.close();
+    release();
+  }
+};
+
+/**
+ * 💉 Manual Token Injection & Validation
+ */
+export const injectAuthToken = async (username, token) => {
+  logger.info(`[Ghost] 💉 Injecting Neural Token for @${username}`);
+
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({
+    userAgent: USER_AGENTS[0],
+    viewport: { width: 1280, height: 800 }
+  });
+
+  try {
+    // 1. Set the auth_token cookie for the entire .x.com domain
+    await context.addCookies([{
+      name: 'auth_token',
+      value: token,
+      domain: '.x.com',
+      path: '/',
+      httpOnly: true,
+      secure: true,
+      sameSite: 'None'
+    }]);
+
+    const page = await context.newPage();
+
+    // 2. Navigate to Home and Verify
+    logger.info(`[Ghost] 📡 Validating session with auth_token...`);
+    await page.goto('https://x.com/home', { waitUntil: 'domcontentloaded', timeout: 60000 });
+
+    // LOOSE VALIDATION: If we see the sidebar or even just stay on x.com without redirecting to /login, we are good.
+    const currentUrl = page.url();
+    const hasAuthCookie = (await context.cookies()).some(c => c.name === 'auth_token');
+
+    const isLoggedIn = hasAuthCookie && !currentUrl.includes('/login');
+
+    if (!isLoggedIn) {
+      // Final check for the tweet button just in case
+      const tweetBtnVisible = await page.waitForSelector('[data-testid="SideNav_NewTweet_Button"]', { timeout: 5000 }).then(() => true).catch(() => false);
+      if (!tweetBtnVisible) {
+        throw new Error('Invalid or expired auth_token. Redirected to Login.');
+      }
+    }
+
+    // 3. Save State
+    const sessionPath = path.join(SESSIONS_DIR, `${username}_state.json`);
+    if (!fs.existsSync(SESSIONS_DIR)) fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+
+    const state = await context.storageState();
+    await context.storageState({ path: sessionPath });
+    logger.info(`[Ghost] 📸 Captured ${state.cookies.length} cookies for @${username}`);
+
+    // 4. Update Cloud DB
+    const updateResult = await TwitterAccount.findOneAndUpdate(
+      { username },
+      { storageState: state, isActive: true },
+      { upsert: true, new: true }
+    );
+
+    if (updateResult.storageState) {
+      logger.info(`[Ghost] ✅ Database UPDATE VERIFIED for @${username}. Cookies stored.`);
+    } else {
+      logger.error(`[Ghost] ❌ Database update FAILED or storageState not saved for @${username}`);
+    }
+
+    await browser.close();
+    return { success: true, state }; // ⬅️ Return the state
+  } catch (err) {
+    await browser.close();
+    logger.error(`[Ghost] ❌ Token Injection Failed: ${err.message}`);
+    throw err;
+  }
+};
+
+/**
+ * 🧹 Forcibly close global browser and reset active browsers
+ */
+export const closeAllBrowsers = async () => {
+  if (globalBrowser) {
+    logger.warn('[Browser] 🧹 Forcibly closing Chromium instance to free up memory...');
+    await globalBrowser.close().catch(() => {});
+    globalBrowser = null;
+    activeBrowsers = 0;
+    logger.info('[Browser] ✅ Cleanup finished.');
+  }
+};
+
+// Fallback safety hook in case the process exits abruptly
+process.on('exit', () => {
+  if (globalBrowser) {
+    globalBrowser = null;
+  }
+});
+

@@ -1,0 +1,35 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+
+import { Queue } from 'bullmq';
+import { redisConnection } from './src/config/redis.js';
+
+async function obliterateQueue() {
+  console.log('💥 OBLITERATING NEURAL QUEUE...');
+  const tweetQueue = new Queue('tweetQueue', { connection: redisConnection, prefix: 'bq' });
+
+  try {
+    const countsBefore = await tweetQueue.getJobCounts();
+    console.log('📊 Current Counts:', countsBefore);
+
+    // Drain will clear waiting and delayed
+    console.log('🧹 Draining queue...');
+    await tweetQueue.drain(true);
+
+    // Clear all other statuses manually
+    console.log('🔥 Cleaning failed, active, and completed jobs...');
+    await tweetQueue.clean(0, 0, 'failed');
+    await tweetQueue.clean(0, 0, 'completed');
+    // Active jobs are harder but we can try to fail them if any
+    
+    const countsAfter = await tweetQueue.getJobCounts();
+    console.log('✅ Final Counts:', countsAfter);
+    console.log('✨ Queue is now clean and synchronized.');
+    
+  } catch (err) {
+    console.error('❌ Obliteration Failed:', err);
+  } finally {
+    process.exit(0);
+  }
+}
+
+obliterateQueue();

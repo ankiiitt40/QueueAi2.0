@@ -1,0 +1,17 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+import mongoose from 'mongoose';
+import dotenv from 'dotenv';
+import Post from './src/models/Post.js';
+import Job from './src/models/Job.js';
+
+dotenv.config();
+
+async function clear() {
+  await mongoose.connect(process.env.MONGO_URI);
+  const p = await Post.deleteMany({ status: 'scheduled' });
+  const j = await Job.deleteMany({ status: 'scheduled' });
+  console.log(`CLEARED: ${p.deletedCount} posts, ${j.deletedCount} jobs`);
+  process.exit(0);
+}
+
+clear();

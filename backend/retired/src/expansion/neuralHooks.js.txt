@@ -1,0 +1,44 @@
+import mongoose from 'mongoose';
+import Job from '../models/Job.js';
+import { getStrategicSlot } from '../services/heatmapService.js';
+import logger from '../utils/logger.js';
+
+/**
+ * 🕵️ Neural Hooks
+ * This file adds advanced logic to existing models WITHOUT editing the original files.
+ */
+
+const initNeuralHooks = () => {
+  const Job = mongoose.model('Job');
+
+  // 1. SMART SCHEDULING HOOK
+  Job.schema.pre('save', async function(next) {
+    if (this.isNew && this.status === 'scheduled') {
+      const bestHour = await getStrategicSlot(this.accountId);
+      if (bestHour !== null) {
+        logger.info(`[Neural Scheduler] 🎯 Optimizing slot for account ${this.accountId}. Target Hour: ${bestHour}`);
+        
+        // Adjust scheduledTime to the next occurrence of bestHour
+        const now = new Date();
+        const target = new Date();
+        target.setHours(bestHour, 0, 0, 0);
+        
+        if (target <= now) {
+          target.setDate(target.getDate() + 1);
+        }
+        
+        this.scheduledTime = target;
+      }
+    }
+    next();
+  });
+
+  console.log('[Expansion] 🧠 Neural Hooks successfully injected into Core Models.');
+};
+
+// Initialize if DB is already connected or wait for it
+if (mongoose.connection.readyState === 1) {
+  initNeuralHooks();
+} else {
+  mongoose.connection.once('open', initNeuralHooks);
+}

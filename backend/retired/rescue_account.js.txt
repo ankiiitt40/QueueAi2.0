@@ -1,0 +1,38 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+
+import dotenv from 'dotenv';
+dotenv.config();
+
+async function rescueAccount() {
+  const mongoose = (await import('mongoose')).default;
+  const TwitterAccount = (await import('./src/models/TwitterAccount.js')).default;
+
+  try {
+    await mongoose.connect(process.env.MONGO_URI);
+    console.log('Connected to MongoDB');
+
+    const result = await TwitterAccount.findOneAndUpdate(
+      { username: 'Ankyyy1111' },
+      { 
+        isActive: true, 
+        needsReconnect: false,
+        $set: { "settings.paused": false }
+      },
+      { new: true }
+    );
+
+    if (result) {
+      console.log('✅ Account @Ankyyy1111 has been FORCIBLY RE-ACTIVATED.');
+      console.log('Neural Link status: ACTIVE');
+    } else {
+      console.log('❌ Account not found.');
+    }
+
+    process.exit(0);
+  } catch (err) {
+    console.error('Error:', err);
+    process.exit(1);
+  }
+}
+
+rescueAccount();

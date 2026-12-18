@@ -1,0 +1,188 @@
+// Legacy code retained for migration review only. Start via npm run worker.
+throw new Error('Legacy tweetQueue consumer disabled');
+import { Worker, UnrecoverableError } from 'bullmq';
+import { randomUUID } from 'node:crypto';
+import { redisConnection } from '../config/redis.js';
+import { connectDB } from '../config/db.js';
+import JobModel from '../models/Job.js';
+import TwitterAccount from '../models/TwitterAccount.js';
+import Post from '../models/Post.js';
+import { notifyUser } from '../services/socketService.js';
+import { checkRateLimit } from '../services/rateLimiterService.js';
+import { generateNeuralImage } from '../services/imageService.js';
+import { browserPostTweet } from '../services/playwrightService.js';
+import { sendAgentAlert } from '../services/notificationService.js';
+import logger from '../utils/logger.js';
+import fs from 'fs';
+
+let activeWorker = null;
+
+export const shutdownWorker = async () => {
+  if (activeWorker) {
+    logger.warn('[Worker] 🔄 Closing worker gracefully...');
+    await activeWorker.close();
+    logger.info('[Worker] ✅ Worker closed.');
+    activeWorker = null;
+  }
+};
+
+logger.info('[Worker] 🤖 Initializing Reliability Engine (Self-Healing Mode)...');
+
+export const startWorker = async () => {
+  try {
+    await connectDB();
+    const { syncAllSessions } = await import('../services/sessionVault.js');
+    await syncAllSessions();
+
+    const worker = new Worker('tweetQueue', async (job) => {
+      const { jobId, postId, accountId, tweet } = job.data;
+      const lockKey = `lock:${accountId}`;
+      let account = null;
+      const lockOwner = randomUUID();
+      let lockAcquired = false;
+
+      try {
+        // 1. Double-Post Guard & Lock Check
+        const currentPost = await Post.findById(postId);
+        if (currentPost && currentPost.status === 'posted') {
+          logger.info(`[Worker] 🛡️ Post ${postId} already deployed. Skipping duplicate.`);
+          return;
+        }
+
+        lockAcquired = Boolean(await redisConnection.set(lockKey, lockOwner, 'EX', 120, 'NX'));
+        if (!lockAcquired) throw new Error('Account busy (Lock active)');
+
+        const rl = await checkRateLimit(accountId);
+        if (!rl.success) throw new Error(`Rate limit hit. Retry in ${rl.retryAfter/1000}s`);
+
+        // 2. Fetch Data
+        account = await TwitterAccount.findById(accountId).select('+authToken +ct0 +cookies +refreshToken +expiresAt').populate('user');
+        const dbJob = await JobModel.findById(jobId);
+        if (!account || !dbJob) throw new UnrecoverableError('Account or Job missing');
+        if (account.isActive === false) throw new UnrecoverableError('ACCOUNT_INACTIVE: Account requires reconnection');
+
+        dbJob.attempts += 1;
+        dbJob.status = 'processing';
+        await dbJob.save();
+
+        // 3. Image Synthesis
+        let imagePath = null;
+        if (typeof tweet === 'string' && tweet.includes('visual:')) {
+          try {
+            const visualPrompt = tweet.split('\n')[0].replace('visual:', '').trim();
+            imagePath = await generateNeuralImage(visualPrompt, accountId);
+          } catch (e) { logger.warn('[Worker] 🎨 Image gen failed, continuing with text.'); }
+        }
+
+        // 4. Deployment (Hybrid: API -> Playwright)
+        const { postTweet } = await import('../services/twitterApiService.js');
+        let result = null;
+        
+        // 🛡️ MODE DETECTOR: If no valid accessToken, skip API and force Browser mode
+        const hasValidToken = account.accessToken && account.accessToken.length > 5;
+        logger.info(`[Worker] 🔍 Mode check for @${account.username}: hasValidToken=${!!hasValidToken}, hasAuthToken=${!!account.authToken}`);
+        
+        if (!hasValidToken && account.authToken) {
+          logger.info(`[Worker] 🌐 Routing DIRECTLY to Secure Browser for @${account.username}`);
+          result = await browserPostTweet(account.username, tweet, imagePath, account.user._id);
+          logger.info(`[Worker] 🚀 Browser deployment result received for @${account.username}`);
+        } else {
+          try {
+            const isExpired = !account.expiresAt || account.expiresAt < new Date();
+            if (isExpired && account.refreshToken) {
+              logger.info(`[Worker] 🔄 Token expired for @${account.username}. Refreshing...`);
+              const { refreshTwitterToken } = await import('../services/twitterApiService.js');
+              account = await refreshTwitterToken(account);
+            }
+            logger.info(`[Worker] 📡 Attempting API deployment for @${account.username}...`);
+            const apiResult = await postTweet(account, tweet, imagePath);
+            if (!apiResult.success) throw new Error(apiResult.error || 'API Failed');
+            result = apiResult;
+            logger.info(`[Worker] ✅ API deployment success for @${account.username}`);
+          } catch (apiErr) {
+            logger.warn(`[Worker] 🔄 API Path failed for @${account.username}. Reason: ${apiErr.message}.`);
+            
+            if (account.authToken) {
+              logger.info(`[Worker] 🛠️ FAILOVER: Switching to Secure Browser for @${account.username}...`);
+              result = await browserPostTweet(account.username, tweet, imagePath, account.user._id);
+              logger.info(`[Worker] 🚀 Failover deployment result received for @${account.username}`);
+            } else {
+              logger.error(`[Worker] ❌ No failover possible (No authToken). Throwing original error.`);
+              throw apiErr;
+            }
+          }
+        }
+
+        if (result?.status === 'UNKNOWN_OUTCOME') {
+           throw new UnrecoverableError('UNKNOWN_OUTCOME: Verification uncertain, manual review required');
+        }
+        if (!result || !result.success) {
+           throw new Error('Deployment failed: Result object missing or unsuccessful');
+        }
+
+        // 5. Success Finalization
+        logger.info(`[Worker] 🏁 Finalizing success for Job ${jobId}`);
+        dbJob.status = 'posted';
+        await dbJob.save();
+        if (postId) await Post.findByIdAndUpdate(postId, { status: 'posted', twitterId: result.tweetId || result.data?.id });
+        
+        try {
+          const { sendDeploymentEmail } = await import('../services/notificationService.js');
+          await sendDeploymentEmail(account.user.email, account.username, tweet);
+        } catch (mailErr) {
+          logger.warn(`[Worker] ⚠️ Deployment email failed (Network/SMTP): ${mailErr.message}`);
+        }
+        
+        notifyUser(account.user._id, 'job:completed', { jobId, status: 'posted' });
+        logger.info(`[Worker] ✅ Mission Accomplished for @${account.username}`);
+
+      } catch (err) {
+        logger.error(`[Worker] ❌ JOB_FAILED [Attempt ${job.attemptsMade + 1}]: ${err.message}`);
+        
+        // Update DB status to failed for this attempt
+        if (jobId) await JobModel.findByIdAndUpdate(jobId, { status: 'failed', errorMessage: err.message });
+        if (postId) await Post.findByIdAndUpdate(postId, { status: 'failed', errorMessage: err.message });
+        
+        if (account) {
+          notifyUser(account.user._id, 'job:failed', { jobId, message: err.message });
+          await sendAgentAlert(account.user.email, account.username, err.message);
+
+          // 🛡️ SESSION EXPIRED SAFETY CHECK: Detect expired or invalid auth token
+          const isAuthError = err.message.includes('TWITTER_AUTH_FAILED') || 
+                              err.message.includes('SESSION_EXPIRED') ||
+                              err.message.includes('TWITTER_IDENTITY_CHALLENGE') ||
+                              err.message.includes('TWITTER_ACCOUNT_LOCKED');
+          if (isAuthError) {
+            logger.warn(`[Worker] ⚠️ Session expired for @${account.username}. Deactivating agent and notifying UI...`);
+            account.isActive = false;
+            await account.save();
+            // Emit existing socket event to trigger frontend toast & account list refresh
+            notifyUser(account.user._id, 'account:disconnected', { username: account.username });
+          }
+        }
+
+        // 🚨 CRITICAL: Re-throw to trigger BullMQ Auto-Retry
+        throw err;
+      } finally {
+        if (lockAcquired) {
+          await redisConnection.eval(
+            'if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) end return 0',
+            1,
+            lockKey,
+            lockOwner
+          ).catch(() => {});
+        }
+      }
+    }, { 
+      connection: redisConnection,
+      concurrency: 1, // Render Memory Safety
+      prefix: 'bq'
+    });
+
+    activeWorker = worker;
+
+    worker.on('error', (err) => logger.error(`[Worker] 🛡️ Worker Error: ${err.message}`));
+  } catch (err) {
+    logger.error(`[Worker] 💥 Failed to start: ${err.message}`);
+  }
+};

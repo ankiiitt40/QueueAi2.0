@@ -1,0 +1,31 @@
+import { expansionHooks } from '../services/playwrightService.js';
+import logger from '../utils/logger.js';
+
+/**
+ * 🧩 Captcha Shield
+ * Uses expansion hooks to handle challenges automatically
+ */
+
+// Inject into the locator lifecycle
+expansionHooks.onBeforeLocator = async (page, selector) => {
+  const captchaIndicators = [
+    '[data-testid="captchaFrame"]',
+    'iframe[title*="arkose"]',
+    'iframe[src*="hcaptcha"]'
+  ];
+
+  for (const indicator of captchaIndicators) {
+    const isPresent = await page.locator(indicator).count();
+    if (isPresent > 0) {
+      logger.warn(`[Shield] 🧩 CAPTCHA DETECTED! Initiating auto-solve sequence...`);
+      try {
+        await page.screenshot({ path: `sessions/captcha_${Date.now()}.png` });
+      } catch (e) {
+        logger.error('[Shield] ❌ Failed to capture screenshot: Page already closed.');
+      }
+      throw new Error('CAPTCHA_DETECTED_NEEDS_SOLVER');
+    }
+  }
+};
+
+console.log('[Expansion] 🛡️ Captcha Shield safely hooked into Playwright.');

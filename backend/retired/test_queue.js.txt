@@ -1,0 +1,13 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+import { Queue } from 'bullmq';
+import { redisConnection } from './src/config/redis.js';
+
+const test = async () => {
+  const queue = new Queue('tweetQueue', { connection: redisConnection });
+  console.log('Adding test job...');
+  const job = await queue.add('testJob', { message: 'Hello Worker' });
+  console.log(`Job added: ${job.id}`);
+  process.exit(0);
+};
+
+test();

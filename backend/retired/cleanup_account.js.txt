@@ -1,0 +1,47 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+
+import { Queue } from 'bullmq';
+import { redisConnection } from './src/config/redis.js';
+import { connectDB } from './src/config/db.js';
+import Post from './src/models/Post.js';
+import Job from './src/models/Job.js';
+
+async function cleanup(accountId) {
+  console.log(`🧹 Cleaning up duplicates for account: ${accountId}`);
+  await connectDB();
+
+  // 1. Delete all scheduled posts in DB for this account
+  const postResult = await Post.deleteMany({ accountId, status: 'scheduled' });
+  console.log(`🗑️ Deleted ${postResult.deletedCount} scheduled posts from DB.`);
+
+  // 2. Delete all scheduled jobs in legacy Job model
+  const jobResult = await Job.deleteMany({ accountId, status: 'scheduled' });
+  console.log(`🗑️ Deleted ${jobResult.deletedCount} legacy jobs from DB.`);
+
+  // 3. Remove jobs from BullMQ
+  const tweetQueue = new Queue('tweetQueue', { connection: redisConnection, prefix: 'bq' });
+  const waitingJobs = await tweetQueue.getWaiting();
+  const delayedJobs = await tweetQueue.getDelayed();
+  
+  let removedCount = 0;
+  for (const job of [...waitingJobs, ...delayedJobs]) {
+    if (job.data.accountId === accountId) {
+      await job.remove();
+      removedCount++;
+    }
+  }
+  console.log(`🛰️ Removed ${removedCount} jobs from BullMQ.`);
+
+  process.exit(0);
+}
+
+const targetAccountId = process.argv[2];
+if (!targetAccountId) {
+  console.error('❌ Please provide an accountId');
+  process.exit(1);
+}
+
+cleanup(targetAccountId).catch(err => {
+  console.error('❌ Cleanup Failed:', err);
+  process.exit(1);
+});

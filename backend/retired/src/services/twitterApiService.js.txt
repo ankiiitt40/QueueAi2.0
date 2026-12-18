@@ -1,0 +1,65 @@
+import { TwitterApi } from 'twitter-api-v2';
+import { config } from '../config/env.js';
+import TwitterAccount from '../models/TwitterAccount.js';
+import logger from '../utils/logger.js';
+
+/**
+ * 🔄 Refreshes an OAuth 2.0 token for a Twitter account
+ */
+export const refreshTwitterToken = async (account) => {
+  try {
+    const client = new TwitterApi({
+      clientId: config.twitterClientId,
+      clientSecret: config.twitterClientSecret,
+    });
+
+    const { client: refreshedClient, accessToken, refreshToken, expiresIn } = await client.refreshOAuth2Token(account.refreshToken);
+
+    account.accessToken = accessToken;
+    account.refreshToken = refreshToken;
+    account.expiresAt = new Date(Date.now() + expiresIn * 1000);
+    await account.save();
+
+    return account;
+  } catch (error) {
+    logger.error(`[TwitterAPI] ❌ Failed to refresh token for @${account.username}: ${error.message}`);
+    throw error;
+  }
+};
+
+/**
+ * 🔍 Pre-flight Token Validation
+ * Checks if the current token is valid by calling /me
+ */
+export const validateAccountToken = async (account) => {
+  try {
+    const client = new TwitterApi(account.accessToken);
+    await client.v2.me(); // Lightweight check
+    return { valid: true };
+  } catch (error) {
+    // If 401 Unauthorized, it's definitively broken
+    if (error.code === 401) {
+      return { valid: false, reason: 'Unauthorized' };
+    }
+    // For other errors (rate limits, network), we might want to retry or ignore
+    return { valid: true }; // Assume valid if it's just a network hiccup
+  }
+};
+
+/**
+ * 🚀 Post Tweet via Official API (v2)
+ */
+export const postTweet = async (account, text, imagePath = null) => {
+  try {
+    if (!account.accessToken) throw new Error('Missing OAuth 2.0 Access Token');
+    const client = new TwitterApi(account.accessToken);
+    
+    // For now, official API posting is a fallback if Playwright is not used
+    // or if the user specifically chose API mode.
+    const result = await client.v2.tweet(text);
+    return { success: true, tweetId: result.data.id };
+  } catch (error) {
+    logger.error(`[TwitterAPI] ❌ Post failed for @${account.username}: ${error.message}`);
+    return { success: false, error: error.message };
+  }
+};

@@ -1,0 +1,40 @@
+import { expansionHooks, getBrowserContext } from '../services/playwrightService.js';
+import logger from '../utils/logger.js';
+
+/**
+ * 🗳️ Advanced Format Extensions
+ * Adds Poll and Quote capabilities via expansion hooks
+ */
+
+expansionHooks.customPosters.browserPostPoll = async (username, text, options) => {
+  const { context, release } = await getBrowserContext(username);
+  const page = await context.newPage();
+
+  try {
+    logger.info(`[Expansion] 🗳️ Posting Poll for @${username}`);
+    await page.goto('https://x.com/compose/post', { waitUntil: 'domcontentloaded' });
+    
+    // Type text
+    const editor = page.locator('[data-testid="tweetTextarea_0"]').first();
+    await editor.waitFor({ timeout: 15000 });
+    await editor.click();
+    await page.keyboard.type(text);
+
+    // Click Poll Button
+    await page.click('[data-testid="addPollButton"]');
+    
+    // Fill options
+    for (let i = 0; i < options.length; i++) {
+       await page.fill(`[name="Choice${i+1}"]`, options[i]);
+    }
+
+    // Post
+    await page.click('[data-testid="tweetButton"]');
+    return { success: true };
+  } finally {
+    await context.close();
+    release();
+  }
+};
+
+console.log('[Expansion] 🗳️ Poll & Quote formats registered in hooks.');

@@ -1,0 +1,75 @@
+import { notifyUser } from '../services/socketService.js';
+import logger from '../utils/logger.js';
+
+import TwitterAccount from '../models/TwitterAccount.js';
+
+/**
+ * 🛰️ NEURAL IDENTITY GUARDIAN
+ * Monitors and detects Twitter authentication barriers (Identity Challenges).
+ */
+export const checkForBarriers = async (page, username, userId) => {
+  try {
+    const pageText = await page.innerText('body').catch(() => '');
+    const url = page.url();
+
+    const barriers = [
+      { 
+        id: 'PHONE_VERIFY', 
+        match: 'Verify your phone number', 
+        message: 'Twitter needs your Phone Verification.' 
+      },
+      { 
+        id: 'EMAIL_CODE', 
+        match: 'Check your email', 
+        message: 'Twitter sent a verification code to your email.' 
+      },
+      { 
+        id: 'SUSPICIOUS_LOGIN', 
+        match: 'Suspicious login', 
+        message: 'Twitter detected a suspicious login. Action required.' 
+      },
+      { 
+        id: 'ACCOUNT_LOCKED', 
+        match: 'Your account has been locked', 
+        message: 'CRITICAL: Account locked by Twitter.' 
+      }
+    ];
+
+    for (const barrier of barriers) {
+      if (pageText.includes(barrier.match) || url.includes(barrier.id.toLowerCase())) {
+        logger.warn(`[Guardian] 🚨 Identity Barrier Detected for @${username}: ${barrier.id}`);
+        
+        // 🔄 PERSISTENT STATUS UPDATE
+        const account = await TwitterAccount.findOne({ username });
+        if (account) {
+          account.status = 'error';
+          account.lastSync = `🚨 ${barrier.id}`;
+          await account.save();
+        }
+
+        // 📡 NOTIFY DASHBOARD (Pop-up)
+        notifyUser(userId, 'agent:barrier', {
+          username,
+          type: barrier.id,
+          message: barrier.message,
+          timestamp: new Date().toISOString()
+        });
+
+        // 📝 NOTIFY LOGS (Persistent status in list)
+        notifyUser(userId, 'agent:log', {
+          accountId: account?._id,
+          username,
+          status: 'failed',
+          message: `🚨 IDENTITY CHALLENGE: ${barrier.message}`
+        });
+        
+        return true; // Barrier found
+      }
+    }
+
+    return false; // All clear
+  } catch (err) {
+    logger.error(`[Guardian] 🛡️ Error during monitoring: ${err.message}`);
+    return false;
+  }
+};

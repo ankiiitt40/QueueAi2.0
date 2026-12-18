@@ -1,0 +1,30 @@
+
+import { Queue } from 'bullmq';
+import { redisConnection } from './src/config/redis.js';
+import { connectDB } from './src/config/db.js';
+
+async function diagnose() {
+  console.log('🔍 Starting Deep Neural Diagnostics...');
+  await connectDB();
+
+  const tweetQueue = new Queue('tweetQueue', { connection: redisConnection, prefix: 'bq' });
+
+  const statuses = ['waiting', 'active', 'completed', 'failed', 'delayed', 'prioritized'];
+  const counts = await tweetQueue.getJobCounts(...statuses);
+  console.log('\n📊 QUEUE VITALS:', JSON.stringify(counts, null, 2));
+
+  for (const status of statuses) {
+    const jobs = await tweetQueue.getJobs([status]);
+    if (jobs.length > 0) {
+      console.log(`\n📂 [${status.toUpperCase()}] JOBS:`);
+      jobs.slice(0, 5).forEach(j => console.log(`- ID: ${j.id} | Name: ${j.name} | Data: ${JSON.stringify(j.data)}`));
+    }
+  }
+
+  process.exit(0);
+}
+
+diagnose().catch(err => {
+  console.error('❌ Diagnostic Failed:', err);
+  process.exit(1);
+});

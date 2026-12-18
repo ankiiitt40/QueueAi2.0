@@ -1,0 +1,41 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+import mongoose from 'mongoose';
+import Post from './src/models/Post.js';
+import Job from './src/models/Job.js';
+import { tweetQueue } from './src/queue/tweetQueue.js';
+import dotenv from 'dotenv';
+dotenv.config();
+
+const fix = async () => {
+  const uri = process.env.MONGO_URI;
+  await mongoose.connect(uri);
+  
+  // Find stuck processing posts
+  const stuckPosts = await Post.find({ status: 'processing' });
+  console.log(`Found ${stuckPosts.length} stuck posts.`);
+
+  for (const post of stuckPosts) {
+    console.log(`Re-enqueuing post: ${post._id}`);
+    
+    const legacyJob = await Job.create({
+      accountId: post.accountId,
+      tweet: post.content,
+      type: 'post',
+      contentType: post.type,
+      status: 'scheduled',
+      scheduledTime: new Date()
+    });
+
+    await tweetQueue.add('manualDeploy', {
+      jobId: legacyJob._id,
+      postId: post._id,
+      accountId: post.accountId,
+      tweet: post.content
+    }, { priority: 1 });
+  }
+
+  console.log('Done.');
+  process.exit(0);
+};
+
+fix();

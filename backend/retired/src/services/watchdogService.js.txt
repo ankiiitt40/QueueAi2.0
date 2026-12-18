@@ -1,0 +1,44 @@
+
+import { Queue } from 'bullmq';
+import { redisConnection } from '../config/redis.js';
+import { sendAgentAlert } from './notificationService.js';
+import logger from '../utils/logger.js';
+
+const tweetQueue = new Queue('tweetQueue', { connection: redisConnection, prefix: 'bq' });
+
+/**
+ * 🛰️ NEURAL WATCHDOG
+ * Monitors queue health and triggers self-healing
+ */
+export const startWatchdog = () => {
+  logger.info('[Watchdog] 🛡️ Neural Watchdog activated.');
+
+  setInterval(async () => {
+    try {
+      const counts = await tweetQueue.getJobCounts('waiting', 'active', 'failed');
+      
+      // 🚨 CRITICAL CHECK: If jobs are waiting but none are active for > 5 mins
+      if (counts.waiting > 0 && counts.active === 0) {
+        logger.warn(`[Watchdog] ⚠️ STALL DETECTED: ${counts.waiting} jobs waiting, 0 active.`);
+        
+        // This usually means the worker is dead. 
+        // In a cloud env (Render), we can't restart the service via code easily without API,
+        // but we can send a high-priority alert to the user.
+        await sendAgentAlert(
+          process.env.ADMIN_EMAIL, 
+          'SYSTEM_CRITICAL', 
+          `Queue Stalled: ${counts.waiting} jobs are stuck in 'Waiting' status. Please check Render Worker service status.`
+        );
+      }
+
+      // Check for high failure rate
+      if (counts.failed > 10) {
+        logger.error(`[Watchdog] 🚨 HIGH FAILURE RATE: ${counts.failed} jobs failed.`);
+        // Optional: Trigger a queue purge or pause if failures are cascading
+      }
+
+    } catch (err) {
+      logger.error(`[Watchdog] 🛡️ Monitoring Failed: ${err.message}`);
+    }
+  }, 300000); // Check every 5 minutes
+};

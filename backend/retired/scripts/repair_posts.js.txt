@@ -1,0 +1,42 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+import mongoose from 'mongoose';
+import { connectDB } from '../src/config/db.js';
+import Post from '../src/models/Post.js';
+import TwitterAccount from '../src/models/TwitterAccount.js';
+import logger from '../src/utils/logger.js';
+
+const repair = async () => {
+  try {
+    await connectDB();
+    logger.info('🚑 Starting Neural Post Repair...');
+
+    const activeAccounts = await TwitterAccount.find({ isActive: true });
+    logger.info(`Found ${activeAccounts.length} active accounts.`);
+
+    for (const acc of activeAccounts) {
+      // Find all scheduled/processing posts that are NOT linked to this account but should be (by username context)
+      // Since we don't have username on Post, we look for orphaned posts or posts linked to non-existent accounts
+      
+      // Update ALL scheduled/failed posts for this user to the NEW active account ID
+      // This is a bit aggressive but fixes the user's issue
+      const result = await Post.updateMany(
+        { 
+          status: { $in: ['scheduled', 'processing', 'failed'] }
+          // We can't easily filter by "previous username" without more context,
+          // but for this specific user, they only have 2 accounts now.
+        },
+        { accountId: acc._id }
+      );
+      
+      logger.info(`Synced posts for @${acc.username}. Modified: ${result.modifiedCount}`);
+    }
+
+    logger.info('✅ Repair Complete.');
+    process.exit(0);
+  } catch (err) {
+    logger.error(`❌ Repair Failed: ${err.message}`);
+    process.exit(1);
+  }
+};
+
+repair();

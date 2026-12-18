@@ -1,0 +1,17 @@
+/**
+ * 🤖 Neural Expansion (Phase 2)
+ * This file is the "Brain" that injects new features into the existing system.
+ * DO NOT TOUCH CORE FILES - This file handles everything via memory patches and hooks.
+ */
+
+import './neuralHooks.js';
+import './captchaPatch.js';
+import './formatExtensions.js';
+
+console.log('-------------------------------------------');
+console.log('🚀 NEURAL EXPANSION PHASE 2 ACTIVE');
+console.log('🤺 Ripple Service: READY');
+console.log('📊 Heatmap Scheduler: READY');
+console.log('🛡️ Captcha Shield: ACTIVE');
+console.log('🗳️ Advanced Formats: LOADED');
+console.log('-------------------------------------------');

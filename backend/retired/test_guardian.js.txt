@@ -1,0 +1,45 @@
+/**
+ * 🧪 GUARDIAN TEST SIGNAL
+ * Simulates a Twitter Identity Challenge to test the Dashboard Alert.
+ */
+import { Server } from 'socket.io';
+import { createServer } from 'http';
+import { connectDB } from './src/config/db.js';
+import User from './src/models/User.js';
+import { notifyUser, initSocket } from './src/services/socketService.js';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+async function testSignal() {
+  console.log('--- 📡 [GUARDIAN TEST] Sending Dummy Alert ---');
+  
+  await connectDB();
+  
+  // Create a dummy socket server just to get the emitter working if not already
+  const dummyHttp = createServer();
+  const io = new Server(dummyHttp);
+  initSocket(io);
+
+  // Find a user to target (usually the first one for testing)
+  const user = await User.findOne();
+  if (!user) {
+    console.log('❌ No user found to target.');
+    return;
+  }
+
+  console.log(`🛰️ Target User: ${user.email} (${user._id})`);
+
+  // 🚨 SEND THE FAKE BARRIER
+  notifyUser(user._id, 'agent:barrier', {
+    username: 'Ankyyy_TEST',
+    type: 'PHONE_VERIFY',
+    message: 'TEST ALERT: Twitter needs your Phone Verification (Manual Help Needed).',
+    timestamp: new Date().toISOString()
+  });
+
+  console.log('✅ TEST SIGNAL SENT! Check your Dashboard for a Red Pop-up.');
+  process.exit(0);
+}
+
+testSignal();

@@ -1,0 +1,28 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+import mongoose from 'mongoose';
+import Job from './src/models/Job.js';
+import Post from './src/models/Post.js';
+import './src/config/env.js';
+
+const reset = async () => {
+  await mongoose.connect(process.env.MONGO_URI);
+  console.log('Connected to DB...');
+  
+  const result = await Job.updateMany(
+    { status: 'scheduled' }, 
+    { scheduledTime: new Date() }
+  );
+  
+  console.log(`Reset ${result.modifiedCount} jobs to NOW.`);
+  
+  const postResult = await Post.updateMany(
+    { status: 'scheduled' },
+    { scheduledAt: new Date() }
+  );
+  
+  console.log(`Reset ${postResult.modifiedCount} posts to NOW.`);
+  
+  process.exit(0);
+};
+
+reset();

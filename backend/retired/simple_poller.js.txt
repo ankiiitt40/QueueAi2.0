@@ -1,0 +1,77 @@
+throw new Error('Retired maintenance command. See README for supported operations.');
+import { chromium } from 'playwright';
+import mongoose from 'mongoose';
+import Job from './src/models/Job.js';
+import Post from './src/models/Post.js';
+import TwitterAccount from './src/models/TwitterAccount.js';
+import { browserPostTweet, browserPostThread } from './src/services/playwrightService.js';
+import { config } from './src/config/env.js';
+import fs from 'fs';
+
+async function runPoller() {
+  await mongoose.connect(config.mongoUri);
+  console.log('🚀 Simple Poller Active | Bypassing Redis/BullMQ...');
+
+  while (true) {
+    try {
+      const now = new Date();
+      const allScheduled = await Job.find({ status: 'scheduled' });
+      if (allScheduled.length > 0) {
+        console.log(`🔍 Poller: Found ${allScheduled.length} scheduled jobs. Checking timing...`);
+      }
+
+      const job = await Job.findOne({ 
+        status: 'scheduled', 
+        scheduledTime: { $lte: now } 
+      }).sort({ scheduledTime: 1 });
+
+      if (job) {
+        console.log(`📦 Found overdue job: ${job._id} | Type: ${job.contentType}`);
+        
+        // Mark as processing
+        job.status = 'processing';
+        await job.save();
+
+        const account = await TwitterAccount.findById(job.accountId);
+        if (!account) {
+           job.status = 'failed';
+           job.errorMessage = 'Account missing';
+           await job.save();
+           continue;
+        }
+
+        console.log(`👻 GHOST_MODE_ACTIVE | Deploying for @${account.username}...`);
+        
+        let result;
+        const tweetsToPost = Array.isArray(job.tweet) ? job.tweet : [job.tweet];
+
+        if (job.contentType === 'thread' || tweetsToPost.length > 1) {
+          result = await browserPostThread(account.username, tweetsToPost);
+        } else {
+          result = await browserPostTweet(account.username, tweetsToPost[0]);
+        }
+
+        job.status = 'posted';
+        await job.save();
+        
+        // Update Post model too (more specific match)
+        const postSearch = Array.isArray(job.tweet) ? job.tweet[0] : job.tweet;
+        await Post.findOneAndUpdate(
+          { 
+            accountId: job.accountId, 
+            content: postSearch,
+            status: 'scheduled' 
+          }, 
+          { status: 'posted' }
+        );
+
+        console.log(`✅ JOB_SUCCESS | ID: ${job._id} posted successfully`);
+      }
+    } catch (err) {
+      console.error('❌ Poller Error:', err.message);
+    }
+    await new Promise(r => setTimeout(r, 10000)); // Poll every 10s
+  }
+}
+
+runPoller();

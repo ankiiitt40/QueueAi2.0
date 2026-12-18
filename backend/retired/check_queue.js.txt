@@ -1,0 +1,29 @@
+import { Queue } from 'bullmq';
+import { redisConnection } from './src/config/redis.js';
+
+const check = async () => {
+  const queue = new Queue('tweetQueue', { connection: redisConnection });
+  
+  const waiting = await queue.getWaitingCount();
+  const active = await queue.getActiveCount();
+  const delayed = await queue.getDelayedCount();
+  const failed = await queue.getFailedCount();
+  const completed = await queue.getCompletedCount();
+
+  console.log('--- QUEUE STATS ---');
+  console.log(`Waiting: ${waiting}`);
+  console.log(`Active: ${active}`);
+  console.log(`Delayed: ${delayed}`);
+  console.log(`Failed: ${failed}`);
+  console.log(`Completed: ${completed}`);
+
+  const jobs = await queue.getWaiting(0, 5);
+  console.log('\n--- WAITING JOBS ---');
+  jobs.forEach(j => {
+    console.log(`ID: ${j.id} | Name: ${j.name} | Data: ${JSON.stringify(j.data).substring(0, 100)}`);
+  });
+
+  process.exit(0);
+};
+
+check();

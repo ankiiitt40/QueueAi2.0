@@ -1,0 +1,26 @@
+import mongoose from 'mongoose';
+import Post from './src/models/Post.js';
+import Job from './src/models/Job.js';
+import dotenv from 'dotenv';
+dotenv.config();
+
+const check = async () => {
+  const uri = process.env.MONGO_URI;
+  await mongoose.connect(uri);
+  
+  console.log('--- LATEST POSTS ---');
+  const posts = await Post.find().sort({ updatedAt: -1 }).limit(5);
+  posts.forEach(p => {
+    console.log(`ID: ${p._id} | Status: ${p.status} | Error: ${p.errorMessage || 'None'}`);
+  });
+
+  console.log('\n--- LATEST JOBS ---');
+  const jobs = await Job.find().sort({ updatedAt: -1 }).limit(5);
+  jobs.forEach(j => {
+    console.log(`ID: ${j._id} | Status: ${j.status} | Type: ${j.type} | Error: ${j.errorMessage || 'None'}`);
+  });
+
+  await mongoose.connection.close();
+};
+
+check();
