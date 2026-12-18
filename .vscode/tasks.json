@@ -1,0 +1,33 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "QueueAI Backend API",
+			"type": "shell",
+			"command": "cd /c/Users/sv500/QueueAI/backend && npm run dev",
+			"isBackground": true,
+			"problemMatcher": []
+		},
+		{
+			"label": "QueueAI generation",
+			"type": "shell",
+			"command": "cd /c/Users/sv500/QueueAI/backend && npm run generation",
+			"isBackground": true,
+			"problemMatcher": []
+		},
+		{
+			"label": "QueueAI worker",
+			"type": "shell",
+			"command": "cd /c/Users/sv500/QueueAI/backend && npm run worker",
+			"isBackground": true,
+			"problemMatcher": []
+		},
+		{
+			"label": "QueueAI scheduler",
+			"type": "shell",
+			"command": "cd /c/Users/sv500/QueueAI/backend && npm run scheduler",
+			"isBackground": true,
+			"problemMatcher": []
+		}
+	]
+}

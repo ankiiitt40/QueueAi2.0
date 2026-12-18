@@ -1,0 +1,97 @@
+﻿# Exact file changes versus the preceding local review ZIP
+
+This inventory also accompanies the new archive as CHANGES.md. Archived files are non-runtime text copies.
+
+- Updated: backend/.env.example
+- Added: backend/aws-policy.example.json
+- Updated: backend/Dockerfile
+- Updated: backend/ecosystem.config.cjs
+- Updated: backend/package.json
+- Updated: backend/package-lock.json
+- Updated: backend/README.md
+- Updated: backend/REPAIR.md
+- Archived: backend/analyze_account.js -> backend/retired/analyze_account.js.txt
+- Archived: backend/audit.js -> backend/retired/audit.js.txt
+- Archived: backend/check_failed.js -> backend/retired/check_failed.js.txt
+- Archived: backend/check_failed_posts.js -> backend/retired/check_failed_posts.js.txt
+- Archived: backend/check_posts.js -> backend/retired/check_posts.js.txt
+- Archived: backend/check_queue.js -> backend/retired/check_queue.js.txt
+- Archived: backend/check_session.js -> backend/retired/check_session.js.txt
+- Archived: backend/check_users.js -> backend/retired/check_users.js.txt
+- Archived: backend/cleanup_account.js -> backend/retired/cleanup_account.js.txt
+- Archived: backend/clear_locks.js -> backend/retired/clear_locks.js.txt
+- Archived: backend/debug-backfill.js -> backend/retired/debug-backfill.js.txt
+- Archived: backend/diagnose_queue.js -> backend/retired/diagnose_queue.js.txt
+- Archived: backend/force_deploy.js -> backend/retired/force_deploy.js.txt
+- Archived: backend/force_inject_token.js -> backend/retired/force_inject_token.js.txt
+- Archived: backend/force_reset.js -> backend/retired/force_reset.js.txt
+- Archived: backend/force-start.js -> backend/retired/force-start.js.txt
+- Archived: backend/full_wipe.js -> backend/retired/full_wipe.js.txt
+- Archived: backend/login.js -> backend/retired/login.js.txt
+- Archived: backend/obliterate_queue.js -> backend/retired/obliterate_queue.js.txt
+- Added: backend/retired/README.md
+- Archived: backend/reenqueue.js -> backend/retired/reenqueue.js.txt
+- Archived: backend/rescue_account.js -> backend/retired/rescue_account.js.txt
+- Archived: backend/rescue_jobs.js -> backend/retired/rescue_jobs.js.txt
+- Archived: backend/scratch_clear.js -> backend/retired/scratch_clear.js.txt
+- Archived: backend/scripts/clear_queue.js -> backend/retired/scripts/clear_queue.js.txt
+- Archived: backend/scripts/drop_indices.js -> backend/retired/scripts/drop_indices.js.txt
+- Archived: backend/scripts/full_wipe.js -> backend/retired/scripts/full_wipe.js.txt
+- Archived: backend/scripts/NeuralLinker.js -> backend/retired/scripts/NeuralLinker.js.txt
+- Archived: backend/scripts/reaper.js -> backend/retired/scripts/reaper.js.txt
+- Archived: backend/scripts/repair_posts.js -> backend/retired/scripts/repair_posts.js.txt
+- Archived: backend/simple_poller.js -> backend/retired/simple_poller.js.txt
+- Archived: backend/src/controllers/syncController.js -> backend/retired/src/controllers/syncController.js.txt
+- Archived: backend/src/expansion/captchaPatch.js -> backend/retired/src/expansion/captchaPatch.js.txt
+- Archived: backend/src/expansion/formatExtensions.js -> backend/retired/src/expansion/formatExtensions.js.txt
+- Archived: backend/src/expansion/identityGuardian.js -> backend/retired/src/expansion/identityGuardian.js.txt
+- Archived: backend/src/expansion/index.js -> backend/retired/src/expansion/index.js.txt
+- Archived: backend/src/expansion/neuralHooks.js -> backend/retired/src/expansion/neuralHooks.js.txt
+- Archived: backend/src/poller.js -> backend/retired/src/poller.js.txt
+- Archived: backend/src/queue/tweetQueue.js -> backend/retired/src/queue/tweetQueue.js.txt
+- Archived: backend/src/services/playwrightService.js -> backend/retired/src/services/playwrightService.js.txt
+- Archived: backend/src/services/rippleService.js -> backend/retired/src/services/rippleService.js.txt
+- Archived: backend/src/services/scheduler.js -> backend/retired/src/services/scheduler.js.txt
+- Archived: backend/src/services/sessionVault.js -> backend/retired/src/services/sessionVault.js.txt
+- Archived: backend/src/services/testPost.js -> backend/retired/src/services/testPost.js.txt
+- Archived: backend/src/services/tunnelService.js -> backend/retired/src/services/tunnelService.js.txt
+- Archived: backend/src/services/twitterApiService.js -> backend/retired/src/services/twitterApiService.js.txt
+- Archived: backend/src/services/watchdogService.js -> backend/retired/src/services/watchdogService.js.txt
+- Archived: backend/src/test-phase2.js -> backend/retired/src/test-phase2.js.txt
+- Archived: backend/src/utils/clearQueue.js -> backend/retired/src/utils/clearQueue.js.txt
+- Archived: backend/src/utils/wipeData.js -> backend/retired/src/utils/wipeData.js.txt
+- Archived: backend/src/worker/rippleWorker.js -> backend/retired/src/worker/rippleWorker.js.txt
+- Archived: backend/src/worker/worker.js -> backend/retired/src/worker/worker.js.txt
+- Archived: backend/test_guardian.js -> backend/retired/test_guardian.js.txt
+- Archived: backend/test_queue.js -> backend/retired/test_queue.js.txt
+- Archived: backend/test_vault.js -> backend/retired/test_vault.js.txt
+- Added: backend/scripts/check-indexes.mjs
+- Updated: backend/src/config/db.js
+- Added: backend/src/config/preload.js
+- Updated: backend/src/controllers/campaignController.js
+- Updated: backend/src/controllers/jobController.js
+- Updated: backend/src/models/Campaign.js
+- Updated: backend/src/models/Post.js
+- Updated: backend/src/queue/generationQueue.js
+- Updated: backend/src/routes/campaignRoutes.js
+- Updated: backend/src/routes/postRoutes.js
+- Updated: backend/src/server.js
+- Added: backend/src/services/aws.js
+- Updated: backend/src/services/execution.js
+- Added: backend/src/services/grounding.js
+- Added: backend/src/services/indexes.js
+- Updated: backend/src/services/plan.js
+- Added: backend/src/services/progress.js
+- Added: backend/src/services/reconcile.js
+- Updated: backend/src/services/twitterAuthService.js
+- Updated: backend/src/worker/generationWorker.js
+- Updated: backend/src/worker/publication.js
+- Updated: backend/src/worker/run.js
+- Updated: backend/test/integration.mjs
+- Added: backend/test/regression.test.js
+- Added: frontend/src/components/PublicationReview.jsx
+- Updated: frontend/src/pages/ContentAudit.jsx
+- Updated: frontend/src/pages/Dashboard.jsx
+- Updated: frontend/src/pages/GenerateContent.jsx
+- Updated: frontend/src/pages/Schedule.jsx
+- Added: CHANGES.md
